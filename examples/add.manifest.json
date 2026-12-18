@@ -1,0 +1,1 @@
+{"schema":1,"entries":[{"kind":"module","owner":"","name":"arithmetic","id":"mod_arithmetic"},{"kind":"function","owner":"mod_arithmetic","name":"add","id":"fn_add"},{"kind":"param","owner":"fn_add","name":"a","id":"arg_a"},{"kind":"param","owner":"fn_add","name":"b","id":"arg_b"}]}

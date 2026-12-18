@@ -1,0 +1,75 @@
+# Architectural decisions
+
+This log preserves the context for the [current specification](SPECIFICATION.md). Preserve previous decisions when superseding them and link each replacement. Accepted design decisions establish requirements. See [status](STATUS.md) for implementation and evidence.
+
+## D001 · Semantic authority and scope
+
+**Accepted for M0–M1.** The draft combines an end-to-end vision with staged deliverables. Source text as authority would require name reconstruction for a rename. Keep the versioned structured program authoritative and plan a readable, reversible view with a manifest. This assumes structured tools can retain IDs. M1 accepts typed candidates in memory only. The word “accepted” here does not confer the draft's future strict safety or commit status. This separation allows the requested unchecked add example.
+
+## D002 · Host and storage
+
+**Accepted.** Rust, one library crate, Cargo tests and a headless example suit the requested portable foundation. C++20, a workspace of crates, SQLite and a service introduce interfaces or deployment work beyond the first trial. Use serde with serde_json for interchange and sha2 for hashing to avoid custom parsers and cryptography. A snapshot must fit in memory. Rebuilding indexes on every acceptance is deliberate until measured workloads justify incremental maintenance.
+
+## D003 · Identity and ownership
+
+**Accepted.** Caller-assigned opaque ASCII IDs travel with definitions, parameters and locals. Name-derived IDs break rename and position-derived IDs break reordering. Random IDs are unnecessary for single-author fixtures. The caller must allocate fresh values and retain them on edits. Validate uniqueness across each entire graph. Bindings live inside the owning function's revision. Detecting ID reuse across independent histories requires future repository policy.
+
+## D004 · Namespaces and dependencies
+
+**Accepted.** The draft requires scope checks but leaves visibility and imports open. Modules provide namespaces, all members are exported and imports enable direct qualified access. This avoids transitive name merging and implicit shadowing. One namespace for types and functions per module, one for local bindings per function. Use typed direct edges and derive both directions from checked records, avoiding conflicting serialized indexes. Import cycles alone need no execution order. Reject cyclic calls because L0 forbids recursion. Future private visibility will need an explicit schema change.
+
+## D005 · Scalar fragment and typing
+
+**Accepted.** Draft §4 lists records and arrays while §§8 and 10 stage them later. Use §10 for scheduling. M1 handles all primitive tags, transparent aliases, immutable lets, returns, scalar operators and calls. Assume aliases mean equal representations. Nominal types, refinements, explicit conversions and branching need separate rules. Do not erase an ADC bound by modelling it as an alias. Store typed canonical decimal strings for integers to avoid JSON number precision loss. Check literal ranges and operand types now. Runtime range checks, short-circuit execution and conversion safety belong to M3.
+
+## D006 · Canonical wire and revisions
+
+**Accepted.** The abridged draft JSON omits details and its example syntax is illustrative. Freeze closed schema 1 and exact field order before implementing. Compact JSON preserves inspectability. A binary format or generic JSON canonicalizer adds unnecessary machinery for the restricted strings and numbers. Sort sets by ID and preserve sequences. SHA-256 with separate versioned domains distinguishes entity kinds and snapshots. Include names because lookup and public interfaces change. Exclude derived indexes, whitespace and host build versions. Semantics changes require a version change. Future proof reuse must additionally pin checkers and transitive assumptions. Assume collision resistance. Content identity cannot attest author, ancestry or equivalence.
+
+## D007 · Validation boundary
+
+**Accepted.** Decoding an accepted object directly or trusting precomputed edges would bypass validation. Use mutable input records with a single checked entry into immutable snapshots, including on restore. Return one structured error on failure. Cap incoming and normalized bytes at 8 MiB and expression depth at 32 for this in-memory trial. The limits allow small fixtures and leave headroom for nested JSON containers. They are acceptance bounds, not a total host memory or CPU sandbox. Aggregate diagnostics, recovery and hostile workload isolation remain separate tasks.
+
+## D008 · L0 and trial policies
+
+**Accepted design baseline for later work.** Use the limited fixture notation, explicit numeric and contract rules, UNKNOWN timeout handling, separate owner authorization and paired trial budgets in specification §§6–8. Alternatives include implicit promotions, unchecked arithmetic, unlimited solver time or author-controlled checks. Each would make outcomes hard to compare or weaken the acceptance boundary. Assume external supervision for authority and budgets. Changes must be recorded before experiments. No solver, authority service or measurement harness exists in M1.
+
+## D009 · Demonstration and independent oracle
+
+**Accepted.** The draft proposes ADC first, while the M1 assignment asks for addition. Use addition for representation and rename. Preserve W1 as a versioned public task with an integer inequality oracle independent of the proposed division algorithm. It assumes ideal linear conversion and truncation. Endpoints alone miss interior defects, so check the entire finite domain and monotonicity separately. A published calibration oracle cannot serve as a hidden M7 qualification suite.
+
+## D010 · Verent
+
+**Accepted by project owner during M0.** The project is Verent. Use `verent` for the Rust crate and the v1 hash domain prefix. This supersedes the provisional ANL working name before the first release. The unchanged v0.1 draft uses illustrative `anl` CLI commands. They carry no compatibility promise. Further naming details follow in D011.
+
+## D011 · Project identity and command line
+
+**Accepted by project owner during M0.** Extends D010. The language and project are Verent, version 0.1.0, with the tagline “Designed for machines. Readable by humans.” The repository, executable and crate use `verent`. Use `.vrn` for source. The executable exposes the M1 demonstration through `verent demo add` so that a Cargo example is optional. This replaces an example-only entry point as the primary usage. The checkout directory may have a different local name. M2 will define import and export.
+
+## D012 · One source projection of schema 1
+
+**Accepted design for M2.** The M0 grammar does not cover every legal kernel name or specify a canonical spelling. Extend it only as needed for the existing scalar model. Use backticks to distinguish user names from reserved tokens, explicit integer suffixes on export, qualification for external references and parentheses to preserve the operator tree. Comments and formatting may be discarded. Storing raw source as a second authoritative representation could let it disagree with the snapshot. This decision assumes semantic recovery is required and byte-for-byte recovery of an author's original text is unnecessary.
+
+## D013 · Reconcile identity within a closed set
+
+**Accepted design for M2.** A reviewer must be able to reorder declarations or rename a function without seeing an ID on every line. Position matching fails on reordering. Pure name matching fails on rename. Similarity scoring cannot reliably distinguish two equally plausible edits. Export a versioned sidecar keyed by logical owner, declaration kind and spelling. Match exact names before allowing one remaining pair per group. Preserve IDs across owner renames by resolving the owner first. Reject unmatched counts and ambiguous residuals. A simultaneous deletion and insertion in the same group is indistinguishable from one rename. Swapping names changes the contents assigned to those names. For those cases, edit the sidecar explicitly to express the intended mapping. The manifest is supplied identity data, without provenance or authentication.
+
+## D014 · Standalone import and persistence
+
+**Accepted design for M2.** Standalone source has no repository history. Allocate IDs in a fresh program-local space deterministically, so formatting-only changes do not create spurious hash differences. Repeated ID strings in unrelated standalone programs imply no shared history. Use the manifest to retain identities across edits. This extends D003 without changing caller-assigned IDs in the Rust kernel. Explicit input paths avoid silently picking up an unrelated sidecar. The CLI stores no implicit state. It emits portable snapshots, renders source and a manifest to new files, and inspects through the same checked restore path. No transaction, publication or persistent identity service is assumed.
+
+## D015 · Additive model versioning
+
+**Accepted design for M3.** D006 requires versioning semantic changes while M1 and M2 require reproducible existing fingerprints. A global migration would rewrite every fixture. Give schema 2 only to records carrying new syntax and to a root containing any such record. Keep the original domain for every unchanged shape. The old decoder can reject new programs unambiguously. The identity manifest still describes the same declaration kinds. A callee's refined result can change the caller's execution while leaving the caller's local revision alone, so execution must always pin the full snapshot.
+
+## D016 · Refinements and conversions
+
+**Accepted design for M3.** Introduce inclusive integer intervals as the smallest refinement supporting W1, deferring general predicates to later work. Keep scalar representation equality and attach runtime checks to every parameter, let and return boundary. Invalid inputs become explicit result errors at the first failed check. Neither dropping the predicate into an alias nor assuming the input fits would enforce it. A widening conversion must cover the entire primitive source range, even when a specific input would fit. Other conversions check the actual value. No implicit numeric conversions. Old source identifiers colliding with M3 keywords require backticks. The older semantic records can be rendered with the escapes automatically.
+
+## D017 · Bounded exploratory interpretation
+
+**Accepted design for M3.** Evaluate an immutable snapshot by ID using explicit frames and a work stack. Rust call recursion could overflow the process stack on long legal call chains. Give the whole invocation shared fuel based on semantic operations so a nested call cannot reset it. Checked i128 operations and a second range check cover all primitive widths, including multiplication too large even for the carrier. Short-circuit boolean operators and conditional choice skip unused work. The depth limit and cooperative deadline provide additional safeguards. Scheduling can affect timeouts, while step accounting for a given evaluation path is deterministic. Assume an available host clock, sufficient process memory and validated inputs. No OS isolation, proof or trusted evidence is produced.
+
+## D018 · Concrete sequence-counter workload
+
+**Accepted design for M3.** The draft defines W2's policies without a width. Use u8 for a complete finite input sweep and implement both policies through branch selection. This avoids adding exceptional arithmetic primitives or permitting implicit overflow. At the upper endpoint the saturating function stays at 255 and the wrapping function returns 0. Ordinary addition of one must still fault there. Separate arithmetic boundary cases cover larger widths.

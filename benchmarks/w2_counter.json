@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "task": "W2",
+  "module": "sequence",
+  "brief": "Advance a u8 sequence number by one. Select an explicit policy at the upper bound.",
+  "input": {
+    "repr": "u8",
+    "min": 0,
+    "max": 255
+  },
+  "oracle": {
+    "visibility": "public calibration cases",
+    "domain": "all 256 u8 values for each function",
+    "next_saturating": "min(255, input + 1) in mathematical integers",
+    "next_wrapping": "(input + 1) modulo 256 in mathematical integers",
+    "outside_domain": "reject",
+    "ordinary_add_at_max": "overflow"
+  }
+}

@@ -1,0 +1,270 @@
+# Verent 0.1.0 · scalar kernel specification
+
+**Designed for machines. Readable by humans.** The project and language are Verent. The repository, crate and CLI use `verent`. Source files use `.vrn`. Snapshot schemas 1 and 2 are versioned independently of the package.
+
+## 1. Authority and scope
+
+This is the M0 contract for M1. The kernel implements §§2–4 and §9. Section 5 records the completed plan. Section 10 specifies the M2 source projection of this kernel, refining §6. Section 11 extends the model and source view for M3 under the numeric policy in §7. The remaining verification and agent policies in §§7–8 are future requirements. The [original draft](AI_NATIVE_LANGUAGE_SPEC_v0.1.md) remains historical. MUST denotes a requirement, SHOULD a recommendation and MAY an option. Implementation evidence belongs in [STATUS](STATUS.md). The authoritative program is a validated semantic graph. A reversible source and manifest pair is required for the supported scalar model. Other syntax remains provisional.
+
+An accepted M1 snapshot MUST be structurally well formed, resolved and statically typed. Acceptance says nothing about arithmetic safety, contracts or execution. Strict verification and publication are separate future gates. No imported document can assert validation, evidence or a trusted hash.
+
+## 2. Version 1 data grammar
+
+The following closed records give **canonical field order**. Each field is required exactly once. Lists use JSON arrays. A variant `name(T)` means a one-key object with that key and payload T. Lowercase bare alternatives are JSON strings. No extension fields. All records are objects. The root schema also versions embedded nodes. Every top-level entity carries schema 1 independently.
+
+```text
+Program   = {schema:1, modules:[Module], types:[TypeDef], functions:[Function]}
+Module    = {schema:1, id:Id, name:Name, imports:[Id]}
+TypeDef   = {schema:1, id:Id, module:Id, name:Name, repr:Primitive}
+Function  = {schema:1, id:Id, module:Id, name:Name, params:[Binding], result:TypeRef, body:[Stmt]}
+Binding   = {id:Id, name:Name, ty:TypeRef}
+Primitive = u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64 | bool | unit
+TypeRef   = primitive(Primitive) | named(Id)
+Stmt      = let({binding:Binding, value:Expr}) | return(Expr)
+Expr      = read(Id) | int({ty:Primitive, value:String}) | bool(Boolean) | unit
+          | binary({op:Op, left:Expr, right:Expr}) | call({function:Id, args:[Expr]})
+Op        = add | sub | mul | div | eq | lt | and | or
+```
+
+IDs and names MUST match ASCII `[A-Za-z_][A-Za-z0-9_]{0,63}` in full, case sensitive. The M1 caller allocates opaque IDs once and retains them independently of spelling, location and list order. All module, type, function and binding IDs share one uniqueness domain per program. Bindings are owned nodes with stable IDs, versioned inside their function. A new abstraction SHOULD receive a fresh unused ID. Tracking lineage or reuse across unrelated snapshots is outside M1.
+
+## 3. Resolution and type rules
+
+- Modules occupy one root namespace. Within each module, types and functions share one namespace. A module imports a set of other module IDs, with no duplicates or self imports. All members are exported in v1. Cross-module uses require a direct import. Imports allow qualified access only and do not merge scopes. Module import cycles alone are harmless. A qualified lookup selects a module and one member by name. Stored references MUST use IDs, resolve to the expected kind and obey scope even when a name matches.
+- Function parameters and lets form a distinct local namespace without duplicates or shadowing within it. Parameters are in scope from entry. Each immutable let initializer sees only parameters and preceding lets of that function. A body is zero or more lets followed by exactly one return. Empty programs and modules are legal. Functions are first-order, pure, monomorphic and non-recursive, including indirectly.
+- Type definitions are transparent names for a primitive. Named references MUST resolve to accessible type definitions. Type equality compares underlying primitives. Substitution of an alias still changes the recorded reference. No promotions. Reads inherit their binding type. Calls MUST match accessible function signatures in arity and positional types and have the result type. Let and return expressions MUST match the declared type. Expression types are checked by derivation, with no trusted type annotations on operators.
+- An integer literal carries an integer primitive and a canonical decimal **string** matching `0|-?[1-9][0-9]*` in full. Reject negative zero, plus signs, leading zeroes and values outside 0 through 2^N−1 (unsigned) or −2^(N−1) through 2^(N−1)−1 (signed). Boolean and unit literals have their respective primitive types.
+- Binary operands MUST have the same underlying type. Arithmetic requires integers and yields that type. Less-than requires integers, equality accepts any equal types, both yield bool. And/or require and yield bool. No constant folding or execution is needed for acceptance.
+- Direct dependency classes are membership (member → module), import (module → module), type use (function → named type in parameter, result or let), call (function → function), read (function → local binding). Queries MUST provide both directions, with duplicates collapsed per source, target and class. Rebuild on acceptance. Primitive tags have no entity edge.
+
+## 4. Snapshots, revisions and diagnostics
+
+Construction and decoding MUST pass the same validation before yielding an immutable snapshot. Editing a detached program and revalidating MUST leave all previous bytes, IDs, lookups and edges intact. No mutable accepted access. Rejected candidates yield at least one machine-readable diagnostic carrying a stable code, path, explanatory message and optional entity ID. A single failure suffices. Decode errors include invalid UTF-8, malformed JSON, duplicate or unknown fields, wrong shapes and trailing data. Unsupported schema versions MUST be rejected. Version 1 limits both incoming and canonical JSON to 8 MiB (8,388,608 bytes) each. Every expression tree is limited to 32 nodes along any root-to-leaf path, counting the root as one. Reject larger inputs. The host must provide sufficient memory and stack for ordinary Rust operations. Diagnostics are outside the program.
+
+Sort modules, types, functions and each import list in ascending ASCII ID order. Preserve parameter, statement, argument and operand order. Canonical JSON is compact UTF-8, with the field order in §2, no BOM, whitespace or final newline, minimal decimal versions, lowercase booleans and unescaped permitted ASCII strings. Input member order, whitespace and equivalent JSON escapes are insignificant.
+
+Hashes are SHA-256 rendered as 64 lowercase hex digits. Concatenate the following ASCII domain (ending with one zero byte) and canonical JSON bytes, without a newline.
+
+```text
+verent:snapshot:1\0   Program
+verent:module:1\0     Module
+verent:type:1\0       TypeDef
+verent:function:1\0   Function
+```
+
+The snapshot ID is its semantic content hash. Each entity revision covers exactly its own record, including logical ID, name, schema, references and ordered substructure. Module membership is stored on members. Referenced records, derived indexes, inferred types, formatting, chronology, host tool versions and timestamps are excluded from local revisions. A rename changes the entity revision and snapshot ID, preserving the logical ID and unchanged callers' local revisions. Referent changes affect the snapshot even when a caller's local revision is unchanged. Reverting content reproduces the same ID. Schema and hash domains pin semantic rules. Future evidence MUST additionally bind dependency assumptions and checker versions. Neither equivalence nor verification follows from a hash.
+
+## 5. M1 implementation and acceptance plan
+
+1. Define Rust records, checked versioned JSON and structured diagnostics. Establish independent positive and negative fixtures against §§2–4.
+2. Index IDs and namespaces, resolve references, derive typed scalar expressions, check bodies and the call graph, build both dependency directions.
+3. Freeze normalized validated data behind shared access, derive revisions, expose lookup, detached editing, encoding and checked decoding. Exercise creation, rejection, mutation isolation and deterministic bytes.
+4. Build a headless `verent demo add` example, round-trip and rename it. Verify IDs, types, hashes, immutable originals and visible changes. Independently run the full suite, inspect critical code, repeat the demonstration and record evidence against the roadmap. No execution or parser.
+
+Required fixture cases include empty, add, scalar aliases, locals, qualified calls and same names in distinct modules, plus duplicate ID, duplicate name, dangling type, wrong kind, out-of-scope read, mismatched return, bad arity, recursion and malformed body. Freeze these as executable program constructions. Test boundaries and deterministic permutations in addition. M0 and M1 acceptance also require a successful build, independent review, passing tests and documented limitations.
+
+## 6. Fixture notation and language policy
+
+The executable M0 fixtures are instances of §2, including deliberately invalid candidates. This reading grammar from M0 fixes the meaning of simple examples. Apply §10 for the M2 subset, including escaped names and identity recovery. Quoted tokens are literal, whitespace separates adjacent words, brackets denote optional phrases, braces denote repetition and comma lists have no trailing comma.
+
+```text
+file      = { "module" name ";" { "import" name ";" } { alias | function } }
+alias     = "type" name "=" primitive ";"
+function  = "fn" name "(" [ param { "," param } ] ")" "->" type
+            "{" { "let" param "=" expr ";" } "return" expr ";" "}"
+param     = name ":" type
+type      = primitive | qualified
+qualified = [ name "." ] name
+expr      = atom { operator atom }
+atom      = name | decimal | "true" | "false" | "(" ")" | "(" expr ")"
+          | qualified "(" [ expr { "," expr } ] ")"
+operator  = "*" | "/" | "+" | "-" | "<" | "==" | "&&" | "||"
+```
+
+Names follow §2. Fixture names avoid grammar keywords, primitive names and boolean literals. A qualified reference without a module selects the current module. A bare value name denotes a local. A decimal is the §3 spelling, optionally immediately suffixed by an integer primitive, with the minus sign part of a negative literal only in operand position. From tightest to loosest, use calls and grouping, then multiply/divide, add/subtract, comparison, equality, conjunction, disjunction. Binary groups associate left except comparisons and equality, which require parentheses for chains. An unsuffixed literal needs one unambiguous integer type from a binding, return, argument or same-type operand constraint and must fit it. Otherwise require a suffix. No default integer type. The model always records the chosen primitive. Section 10 governs the representation of reserved names and reconciliation of manifests after edits.
+
+## 7. Later L0 requirements frozen for planning
+
+These are requirements on subsequent milestones. **None of these operations run in M1.**
+
+- M3 uses value semantics and left-to-right evaluation, with short-circuit boolean operators and only the selected conditional branch evaluated. Mathematical add, subtract and multiply must fit the declared width. Division truncates toward zero. Division by zero or signed minimum divided by −1 faults. No silent wrapping or saturation. Explicit widening requires the target to contain the entire source domain. Other integer conversions require a representability check. Refinements require proof or a checked constructor. Invalid operations are safety obligations and checked exploratory execution reports faults. For nonnegative ADC inputs, truncation is floor. The public pilot is [W1](../benchmarks/w1_adc.json).
+- Initial M4 contract predicates use boolean literals, typed integer literals, parameters, postcondition result, refinement value, §2 operators, derived comparisons, negation, implication and explicit lossless integer widening. No heap, effects, recursion, quantifiers inside predicates or arbitrary calls. Parameters range universally over their declared domains. Implication is right associative below disjunction and means short-circuit `!p || q`. Separate property harnesses may compare two pure evaluations. Check well-definedness and satisfiability of assumptions. Exact bit-vectors or justified bounded translations only. Default budget is 5 seconds per obligation. Unsupported cases, timeouts and inconclusive outcomes yield UNKNOWN. Replay executable counterexamples before treating them as confirmed failures. NOT_RUN, STALE and ASSUMED remain distinct from VERIFIED and DISPROVED.
+- M6 strict publication requires all selected safety and contract obligations established and required tests passing against the exact candidate and current base. An explicit, separate owner approval must bind the old and new revisions for any change to protected requirements, public contracts, trust assumptions, budget or safety policy. Authors cannot approve their own weakening. Hidden oracles are outside the author's write authority.
+- M7 pilot compares text search/edit with structured operations on W1, W2 and W7. Freeze identical starting snapshots, task brief, model/settings, validator access, independent hidden oracle and limits for both arms. Initial budget per attempt is 30 minutes and 32,000 combined model input/output tokens. Record tool calls, actual consumption, failures and seeds. Plan at least ten variants and three independent pairs per variant before drawing comparisons. No measurement has been made.
+
+## 8. Versioned API envelope (design only)
+
+The minimal future inspection request binds a snapshot and logical entity. Responses echo both IDs, carry a diagnostic list and have exactly one outcome. Success has a record for `result` and no diagnostics. Failure has null result and at least one diagnostic. Require JSON objects, integer version 1, the literal operation below, §2 IDs and a §4 snapshot hash. Unknown versions or fields fail closed. Example using a placeholder digest and member-free module record for illustration only.
+
+```json
+{
+  "api_version": 1,
+  "op": "describe",
+  "snapshot": "0000000000000000000000000000000000000000000000000000000000000000",
+  "entity": "m"
+}
+```
+
+```json
+{
+  "api_version": 1,
+  "snapshot": "0000000000000000000000000000000000000000000000000000000000000000",
+  "entity": "m",
+  "result": {
+    "schema": 1,
+    "id": "m",
+    "name": "math",
+    "imports": []
+  },
+  "diagnostics": []
+}
+```
+
+The edit example in draft §6 is a separate future transaction request. No network, CLI service or edit protocol is implemented here.
+
+## 9. Diagnostic vocabulary and sample corpus
+
+Serialize diagnostics as JSON objects with `code`, `path`, `message` and `entity` (ID string or null). Clients SHOULD branch on code. Messages are for explanation and may change. Paths use slash-separated field names and zero-based indices in the **submitted** candidate. A single slash denotes the document. A graph-level error may refer to a collection without singling out an entity. No precedence between multiple independent failures is promised.
+
+- `decode`, `encode`, `schema`, `resource_limit` cover wire, version or size/depth failures.
+- `invalid_id`, `invalid_name`, `duplicate_id`, `duplicate_name` cover identity and namespace failures.
+- `unknown_reference`, `wrong_kind`, `invalid_import`, `inaccessible_reference`, `out_of_scope` cover resolution.
+- `invalid_body`, `invalid_literal`, `type_mismatch`, `arity`, `recursion` cover structural and type errors.
+
+The agreed version 1 corpus consists of these [named constructions](../tests/support/mod.rs). The [acceptance suite](../tests/m1_acceptance.rs) exercises each through both in-memory and JSON entry points.
+
+| Accept | Required feature |
+|---|---|
+| `empty` | Empty program |
+| `add` | Two parameters, typed reads and addition |
+| `scalar_aliases` | Two transparent names for u32 |
+| `locals` | Ordered let visibility and repeated reads |
+| `qualified_calls` | Imports, named return and positional call |
+| `distinct_module_names` | Same member spelling in different modules |
+
+| Reject | Violation |
+|---|---|
+| `duplicate_id` | Parameter reuses a module ID |
+| `duplicate_name` | Function and type share a module member name |
+| `dangling_type` | Result references an absent type |
+| `wrong_kind` | Function ID used as type |
+| `out_of_scope_read` | Read of another function's parameter |
+| `mismatched_return` | Boolean expression returned as u32 |
+| `bad_arity` | No arguments for a two-parameter function |
+| `recursion` | Self-call |
+| `malformed_body` | Missing terminal return |
+
+## 10. Human-readable view v1 (M2)
+
+### 10.1 Source and API
+
+Use §6 as the minimal `.vrn` grammar with these clarifications. Input is UTF-8, with ASCII identifiers and spaces, tabs, CR and LF as separators. Line comments from `//` to LF or end are trivia. Escape any identifier with backticks around its §2 spelling. Unescaped grammar keywords, primitive tags and boolean literals are reserved. Escaping distinguishes a user type named `u32` from the intrinsic. The minus token in operand position can prefix a decimal literal only. Preserve the §6 precedence, non-associative comparisons and equality, positional calls and contextual integer typing, including across nested arithmetic. Reject ambiguous unsuffixed literals. No unary expression operators. Require full consumption. Resolve forward module, type and function declarations before bodies. Apply §§2–4 on every import through `Snapshot::accept`.
+
+Public Rust functions at the crate root:
+
+```rust
+pub fn import_source(source: &str, manifest: Option<&[u8]>) -> Result<Snapshot, Diagnostic>;
+pub fn export_source(snapshot: &Snapshot) -> Result<(String, Vec<u8>), Diagnostic>;
+```
+
+Export deterministic human-readable text and a separate JSON manifest. Use normalized snapshot order for modules, imports and declarations (types before functions within a module). Use local spellings in the same module, module qualification elsewhere. Escape reserved names. Render explicit integer suffixes, four-space body indentation, LF, one final LF on nonempty files and empty text for the empty program. Parenthesize each binary operand that is itself a binary expression. No additional grouping is necessary at the top of an initializer, return or argument. Canonical output for the add demo must match `examples/add.vrn`. Strip comments. No IDs or trusted assertions as annotations.
+
+### 10.2 Identity
+
+A manifest is a closed JSON object `{schema:1,entries:[Entry]}`. Each closed entry has `kind` (one of `module`, `type`, `function`, `param`, `let`), `owner` (empty string for modules, otherwise immediate owner ID), `name` (unescaped) and `id`. All fields required exactly once. Require valid names and globally unique IDs, correct owner kinds, unique names per §3 scope, no unused or missing entries. Reject wrong shapes, duplicate keys, invalid versions and ambiguity. No trusted hashes. Export compact UTF-8 JSON in the field order given here. Emit modules, then types, then functions in normalized order. Follow each function immediately with its parameters in signature order and then lets in statement order. Entry order is insignificant on input.
+
+For example, a module with a single type alias can be represented by the following source and manifest. JSON is expanded here for readability.
+
+```text
+module counts;
+
+type Count = u16;
+```
+
+```json
+{
+  "schema": 1,
+  "entries": [
+    {
+      "kind": "module",
+      "owner": "",
+      "name": "counts",
+      "id": "mod_counts"
+    },
+    {
+      "kind": "type",
+      "owner": "mod_counts",
+      "name": "Count",
+      "id": "type_count"
+    }
+  ]
+}
+```
+
+
+For each owner and kind, match exact names first, independent of position. One remaining entry and one remaining declaration constitute a rename. Resolve owners first. Reject other residuals. This is a closed-set restore policy. A single removal plus addition in one group is interpreted as rename. Name swaps mean the declarations at those names changed content. For multiple intentional renames supply a manifest with the desired updated names and unchanged IDs. Ambiguous edits MUST NOT fall back to a new import.
+
+Standalone import without a manifest creates a new independent identity space. Allocate fresh program-local IDs `id_1`, `id_2` and so on in decimal without padding. Assign all module IDs first. Visit modules in ascending ASCII name order, assigning type IDs then function IDs. Before visiting the next module, visit the current module’s functions in name order and assign parameter IDs then let IDs for each. Within each group assign in ascending ASCII name order. This does not reorder the parameters or statements themselves. No correspondence to previous programs is implied. Use the exported manifest for continuing identity across edits. Program and hash formats stay at schema 1.
+
+### 10.3 CLI and gates
+
+```sh
+verent import SOURCE.vrn [MANIFEST.json]
+verent export SNAPSHOT.json SOURCE.vrn MANIFEST.json
+verent inspect SNAPSHOT.json
+```
+
+Import writes canonical snapshot bytes to stdout. Export writes both files, refusing to overwrite existing destinations. Inspect prints JSON including `hash` and `program` (full §2 record). Revalidate snapshot input. Fail nonzero with a machine-readable diagnostic on stderr for input and I/O failures. Syntax errors should identify source location. Limit parser nesting safely before recursion, reject over-depth expressions, long malformed chains and malformed input without panics. Preserve M1 limits on resulting snapshots.
+
+Acceptance requires identical program, IDs, canonical bytes, hashes and re-export after export/import of every valid fixture, stable fingerprints under formatting and comments, rename/reorder reconciliation, precise rejection of bad syntax, semantic errors and ambiguous or malformed manifests, working CLI and unchanged M1 tests. No execution or features outside schema 1.
+
+### 10.4 Resource and diagnostic policy
+
+Version 1 permits up to 128 MiB of source and 32 MiB of manifest, measured independently in bytes. These limits allow names and owner IDs to repeat in the projections. The resulting semantic program still has the 8 MiB canonical limit. At most 64 nested grouping and call contexts are permitted. Extra grouping does not change the 32-node semantic expression path limit.
+
+Use `syntax` for surface syntax errors with paths of the form `/source/line/column` using one-based line numbers and byte columns. Use `manifest` for identity or manifest structure errors, `io` for file errors and `resource_limit` for exceeded budgets. Lowering and kernel diagnostics can carry §9 semantic codes. M2 diagnostic locations do not imply a complete token-to-entity source map.
+
+## 11. Execution and safety (M3)
+
+### 11.1 Representation and source
+
+This extends the snapshot model without rewriting earlier records. All previously representable programs retain their schema 1 bytes and hashes. A type with bounds or a function containing a new expression anywhere in its body has record schema 2. A function that only refers to a refined type by ID can retain record schema 1. The program schema is 2 exactly when any such record exists. Other records remain schema 1. Reject inconsistent versions. Use the record's own schema number as the domain version in §4, including for the root. The identity manifest stays at 1. Its structure is unchanged. Type definitions gain an optional final `bounds` field, omitted when absent. Refined types retain the same type-use edges as aliases.
+
+```text
+Bounds = {min:String, max:String}
+Expr  += if({condition:Expr, then_branch:Expr, else_branch:Expr})
+       | widen({ty:Primitive, value:Expr})
+       | convert({ty:Primitive, value:Expr})
+```
+
+Bounds are inclusive, canonical §3 decimal strings in the integer representation with min ≤ max. Source accepts `type T = u16 where value <= 4095;` (lower bound is the primitive minimum) and `type T = i16 where -10 <= value <= 20;`. Render explicit closed intervals. Bounds are unsuffixed. Only integer intervals are included in M3. A value entering a refined parameter (including external input), let or return MUST pass a checked construction against the declared bounds or yield an explicit refinement fault. Operators work on underlying primitives. Refinement satisfaction is checked dynamically, with no static proof claim.
+
+Conditional atoms use `if condition { expression } else { expression }`. Require bool condition and equal underlying branch types. Propagate contextual integer types between the branches and from the enclosing expression. Both branches must be well typed and contribute dependencies, even when a condition is constant. Evaluate only the selected one. Conversion atoms use `widen<u32>(expr)` and `convert<u8>(expr)`. Require integer operands with independently known source types and integer targets. Widen requires containment of the entire source primitive domain at validation. Convert checks representability at execution. Backtick-escape names colliding with new keywords `if`, `else`, `where`, `widen`, `convert`. The spelling `value` is contextual in a refinement. Preserve the M2 round-trip, scope, depth and safety rules including for new expressions.
+
+### 11.2 Reference evaluator
+
+Public Rust interface at crate root (fields public). Interpret a validated immutable snapshot by function ID. Value integers use i128 as a carrier for all supported widths. Reject noninteger tags, out-of-range external values, incompatible primitive tags, unknown functions and wrong arities without panics.
+
+```rust
+pub enum Value { Int { ty: Primitive, value: i128 }, Bool(bool), Unit }
+pub struct Execution { pub value: Value, pub steps: u64 }
+pub struct Fault { pub code: String, pub function: String, pub steps: u64, pub message: String }
+pub fn execute(snapshot: &Snapshot, function: &str, args: &[Value], budget: u64)
+    -> Result<Execution, Fault>;
+```
+
+Use the numeric semantics in §7 including signed truncation, short-circuit booleans, checked add/subtract/multiply and division. Detect intermediate host overflow including u64 products. Evaluate operands and call arguments left to right. Validate a callee's parameters after evaluating all its arguments. Immutable locals are per invocation. No program I/O, host calls, recursion or general loops.
+
+An unknown entry ID fails before any steps. Check the call depth before charging entry. Entry failures name the attempted callee. For a known entry, charge entry before checking arity and parameter values. Charge one step before entering a function (including the entry point), each statement and each visited expression node. No extra charge for a branch choice, parameter or refinement check. The first operation without fuel faults immediately. One global budget spans the call tree. Use the smaller of requested steps and 1,000,000. Limit active calls to 1,024 including entry and avoid host stack growth with call depth. Enforce a cooperative 5-second wall deadline during evaluation. Bound auxiliary memory by the snapshot, active-call and step limits. Resource guards may stop execution earlier. No hard OS sandbox is claimed.
+
+Stable fault codes are `unknown_function`, `arity`, `type_mismatch`, `invalid_value`, `refinement`, `overflow` (including signed minimum divided by −1), `division_by_zero`, `conversion`, `budget`, `call_depth`, `timeout`. Report the affected function ID and consumed steps. Execution is exploratory. A successful result establishes only the observed evaluation.
+
+### 11.3 Command and gates
+
+```sh
+verent run SNAPSHOT.json MODULE.FUNCTION [--steps N] [ARG ...]
+```
+
+Default 100,000 steps. Arguments use canonical unsuffixed decimal, true, false or () according to signature. Emit JSON `{"value":{"int":{"ty":"u32","value":"3300"}},"steps":8}` for ADC input 4095. In general encode the actual step count and use §2 literal shapes including bool and unit. Faults use JSON on stderr and nonzero status. CLI setup failures may use diagnostics. Revalidate the snapshot. No verification or state publication.
+
+Plan and acceptance order: extend checker, wire and source projections, implement evaluator and CLI, then run W1 and W2 end to end. [W1](../benchmarks/w1_adc.json) uses `examples/adc.vrn`, `metrology.adc_to_mv` and the ADC equation from the draft. [W2](../benchmarks/w2_counter.json) uses `examples/counter.vrn`, `sequence.next_saturating` and `sequence.next_wrapping` with explicit conditionals at 255. Require all 4,096 ADC inputs, both endpoints, 4,095 adjacent pairs, outside-domain rejection and all 512 counter results. Independently check all widths, faults, conversions, lazy paths, calls, refinement boundaries, precise budgets, deep call chains, malformed candidates and round trips. Preserve all prior gates. No contracts, solver or M4 work.

@@ -1,0 +1,11 @@
+[package]
+name = "verent"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.72"
+description = "Designed for machines. Readable by humans."
+
+[dependencies]
+serde = { version = "=1.0.204", features = ["derive"] }
+serde_json = "=1.0.120"
+sha2 = "=0.10.8"

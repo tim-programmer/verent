@@ -1,0 +1,47 @@
+# Verent milestone roadmap
+
+The historical [§10 plan](AI_NATIVE_LANGUAGE_SPEC_v0.1.md#10-milestone-plan) defines the gates. Current authorization extends through M3. The [status record](STATUS.md) holds reproducible evidence, limitations and follow-up work. M0 and M1 also require a passing build, required tests, independent verification, a successful add demonstration and updated project memory. Later stages below are planned and have no implementation evidence.
+
+## M0 · Specification freeze
+
+**Accepted 2026-12-19.** Initial design, no prerequisite. Resolve ambiguities and fix versioned L0 rules, fixture grammar, entity schemas, API envelope and a benchmark task with oracle. Deliver an M1 plan, explicit validation policy and acceptance tests. Exit with at least 12 agreed valid and invalid sample programs and unambiguous numeric and policy decisions. Evidence in [specification](SPECIFICATION.md), [decisions](DECISIONS.md), [W1](../benchmarks/w1_adc.json) and the [15 independent fixtures](../tests/support/mod.rs).
+
+## M1 · Semantic kernel
+
+**Accepted 2026-12-19.** Depends on M0 design. Establish a directly manipulable scalar semantic model. Deliver modules, namespaces, types, functions, typed expressions and statements, stable ID references, revision hashes, bidirectional dependencies, structured diagnostics, immutable snapshots and deterministic JSON restore. Exit when scope, type, duplicate and dangling reference errors are rejected, a rename preserves ID, bytes and hashes reproduce and the original survives edits. Require the add example and independent tests of these behaviours. See [acceptance plan](SPECIFICATION.md#5-m1-implementation-and-acceptance-plan) and [verified results](STATUS.md#2-m0-and-m1-evidence). All 49 tests passed in debug and release.
+
+## M2 · Human-readable view
+
+**Accepted 2026-12-19.** Depends on M1. Make structured programs inspectable and recoverable by humans. Deliver minimal parser, canonical renderer, identity manifest, `.vrn` import/export and `verent` CLI inspection. Require 100% semantic and identity round trips for fixtures, stable semantic hashes across formatting changes and diagnostic rejection of malformed imports. [M2 evidence](STATUS.md#5-m2-evidence) records 6/6 exact fixture round trips and all 87 tests passing in both debug and release.
+
+## M3 · Execution and safety
+
+**In progress.** Depends on M1. M2 is complete. Deliver a bounded reference interpreter, checked integer arithmetic, conditionals, pure calls, refinements and explicit faults. Require W1 and W2 execution, passing boundary and invalid arithmetic fixtures, no silent wrap and a working execution budget.
+
+## M4 · Contracts and verifier
+
+**Planned.** Depends on M2 and M3. Deliver safety obligations, requires/ensures, a solver adapter, structured statuses and counterexample replay. Require a correct ADC proof or explicit UNKNOWN, a concrete endpoint failure for the constant-zero body and passing vacuity and stale-evidence tests.
+
+## M5 · Semantic agent interface
+
+**Planned.** Depends on M4. Enable local inspection and structured edits through queries, context packages, dependency and impact reports and typed operations. Require discovery, update and rename without reading or replacing a whole source file, explicit budget omissions and W7 passing.
+
+## M6 · Transactions and governance
+
+**Planned.** Depends on M5. Protect accepted revisions through preview diffs, strict commit/abort, policy checks, evidence invalidation and regression replay. Require rejection of invalid, stale or policy-weakening candidates, an unchanged base on abort and reproducible export/restore results. Demonstrate the complete ADC workflow in draft §10.1.
+
+## M7 · Controlled experiment
+
+**Planned.** Depends on M6. Test whether the architecture helps using a benchmark harness, paired text and semantic workflows, measured metrics and a report. Publish reproducible raw results, discuss failures and explicitly decide whether to proceed, redesign or stop.
+
+## M8 · Practical language subset
+
+**Conditional on M7 evidence.** Extend the validated trial with L1 arrays, records, Option/Result, exhaustive matching, bounded loops, invariants and expanded workloads. Require W3–W6 and W8–W9 under supported features and rejection or explicit UNKNOWN for bounds and state violations.
+
+## M9 · Systems and embedded pilot
+
+**Conditional on M7 evidence and applicable M8 features.** Evaluate effects, state, ownership design, simulator adapters and one selected backend with differential tests. Require one simulated metrology or packet-processing workflow, agreement between interpreter and backend on qualification tests and explicit unverified target constraints.
+
+## M10 · Advanced AI-native tooling
+
+**Conditional on M7 evidence and required earlier capabilities.** Explore a requirement/decision graph, semantic compatibility checks, feasible proof certificates and synthesis candidate ranking. Require a governed requirement change across several functions, one independently verified optimisation and measured benefit against previous versions. The precise dependencies for M8–M10 need review after M7.

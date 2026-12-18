@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "W1",
+  "name": "adc_to_mv",
+  "brief": "Convert an ideal 12-bit sample to integer millivolts at a 3300 mV reference. Use truncation toward zero.",
+  "input": {
+    "repr": "u16",
+    "min": 0,
+    "max": 4095
+  },
+  "result": {
+    "repr": "u32",
+    "min": 0,
+    "max": 3300
+  },
+  "oracle": {
+    "visibility": "public calibration cases",
+    "domain": "all 4096 integers in the input interval",
+    "predicate": "4095 * result <= 3300 * sample < 4095 * (result + 1) in mathematical integers",
+    "outside_domain": "reject",
+    "examples": [
+      [0, 0],
+      [1, 0],
+      [2, 1],
+      [2047, 1649],
+      [2048, 1650],
+      [4094, 3299],
+      [4095, 3300]
+    ],
+    "property": "For every adjacent pair sample and sample + 1 in the domain, the second result is at least the first."
+  }
+}
