@@ -1,0 +1,19 @@
+module scaling;
+
+fn scale_u16(x: u16) -> u16 {
+    return x / 2u16;
+}
+
+module sensor_a;
+import scaling;
+
+fn read_a(raw: u16) -> u16 {
+    return scaling.scale_u16(raw);
+}
+
+module sensor_b;
+import scaling;
+
+fn read_b(raw: u16) -> u16 {
+    return scaling.scale_u16(raw) + 1u16;
+}

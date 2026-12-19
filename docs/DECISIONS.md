@@ -111,3 +111,22 @@ Every obligation that cannot be soundly proved or disproved yields `UNKNOWN`. Ev
 - When `precondition_sat` is `DISPROVED`, dependent `safety`, `ensures:<i>:safety` and `ensures:<i>` obligations carry `vacuous: true`.
 - `replay_counterexample` validates entry parameter types/refinements and `requires`, and for fault counterexamples requires both matching `fault.code` and `fault.function`. It replays via M3 `execute` (which does not evaluate contracts directly).
 - `solve_with_smtlib` avoids blocking on inherited grandchild pipes on timeout by skipping thread joins after `child.kill()` + `child.wait()`; grandchild cleanup is best-effort without OS process-group kill or `unsafe`.
+
+## D024 · Stateless M5 semantic agent interface
+
+**Accepted design for M5.** Build the M5 query, context, impact and structured-edit layer entirely on top of existing immutable `Snapshot` (schemas 1–3) with no wire changes to program records. Keep operations stateless: `apply_edits` and `impact` produce detached candidate snapshots and leave the base snapshot untouched. Transactions, commit/abort, policy gates and persistent storage belong to M6.
+
+- Extend the §8 `api_version: 1` closed JSON envelope with `list_symbols`, `describe`, `dependencies`, `get_context`, `impact` and `apply`. Every request pins the base `snapshot` hash and rejects stale or unknown hashes.
+- Require `expected_entity_revision` on every edit targeting an existing entity, checked against the base snapshot. Reject duplicate edits to the same existing entity in a single batch. Automatically compute record and root schemas (1/2/3) before `Snapshot::accept`.
+- `get_context` enforces deterministic byte budgets (`default 4096`), includes the target, referenced type definitions and callee contract summaries before bodies, and explicitly lists every omission (`budget_exceeded`, `summarized_contract_only`, `depth_limit`), `truncated`, `blocked` (when a material dependency or the target itself could not fit) and an opaque `continuation` token. Never silently truncate required definitions or contracts.
+- Add [W7](../benchmarks/w7_refactor.json) as a multi-caller shared-utility refactor fixture proving rename preserves logical IDs and leaves caller revisions untouched while flagging transitive impact and invalidated obligations.
+
+## D025 · M5 API envelope and query shape decisions
+
+**Accepted during M5.** Fix minor API and query shapes surfaced during independent testing (including M5-D01):
+
+- Use nested `"filter": { ... }` on `list_symbols` inside the `api_version: 1` envelope (reusing `ListSymbolsFilter` and keeping top-level envelope fields disjoint). Flat filter fields such as top-level `"kind"` are rejected with `decode`.
+- `list_symbols` with `module: Some(<id|name>)` and `kind: None` returns the module record itself alongside its member types and functions; pass `kind` to restrict to a single kind.
+- `ContextRequest.budget_bytes` is `Option<usize>` (default `4096`). `list_symbols` returns `Vec<SymbolSummary>`, `query_dependencies` takes `Option<&[EdgeKind]>`, and `handle_api_json` takes `(&Snapshot, &[u8]) -> ApiResponse`.
+- `EntityRecord` serializes as a single-key object (`{"module":{...}}`, `{"type":{...}}`, `{"function":{...}}`).
+- `verent api` accepts `-` to read the request JSON from stdin as well as a file path. `verent apply` writes canonical candidate snapshot JSON to stdout.

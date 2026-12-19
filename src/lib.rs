@@ -3,16 +3,28 @@
 //! Snapshot acceptance establishes structural validity, reference resolution
 //! and scalar typing. Evaluation is exploratory; verification is a later milestone.
 
+mod api;
 mod check;
+mod edit;
 mod evaluator;
 mod model;
+mod query;
 mod smt;
 mod snapshot;
 mod text;
 mod verify;
 
+pub use api::{handle_api_json, parse_operations_json, ApiRequest, ApiResponse};
+pub use edit::{
+    analyze_impact, apply_edits, ChangeKind, EditOp, EntityChange, ImpactReport, ImpactedEntity,
+};
 pub use evaluator::{execute, Execution, Fault, Value, MAX_ACTIVE_CALLS, MAX_STEPS};
 pub use model::*;
+pub use query::{
+    describe_entity, get_context, list_symbols, query_dependencies, ContextGoal, ContextPackage,
+    ContextRequest, ContractSummary, Direction, EntityRecord, ListSymbolsFilter, Omission,
+    SymbolKind, SymbolSummary,
+};
 pub use smt::emit_smt2;
 pub use snapshot::{Snapshot, MAX_EXPRESSION_DEPTH, MAX_JSON_BYTES};
 pub use text::{export_source, import_source, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES};

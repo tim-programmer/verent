@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "task": "W7",
+  "brief": "Rename a shared scaling utility called across multiple modules using semantic edit operations. Verify stable logical IDs, unchanged caller local revisions, transitive impact reporting, invalidated obligations and manifest round-trip fidelity.",
+  "source": "examples/w7_utility.vrn",
+  "manifest": "examples/w7_utility.manifest.json",
+  "target": {
+    "module": "scaling",
+    "function": "scale_u16",
+    "id": "fn_scale_u16",
+    "new_name": "rescale_u16"
+  },
+  "callers": [
+    {
+      "module": "sensor_a",
+      "function": "read_a",
+      "id": "fn_read_a"
+    },
+    {
+      "module": "sensor_b",
+      "function": "read_b",
+      "id": "fn_read_b"
+    }
+  ],
+  "oracle": {
+    "logical_id_preserved": "fn_scale_u16",
+    "target_revision_changed": true,
+    "caller_revisions_unchanged": ["fn_read_a", "fn_read_b"],
+    "impacted_entities_include": ["fn_scale_u16", "fn_read_a", "fn_read_b"],
+    "invalidated_obligations_include": [
+      "fn_scale_u16:safety",
+      "fn_read_a:safety",
+      "fn_read_b:safety"
+    ],
+    "round_trip_with_manifest_preserves_snapshot": true
+  }
+}

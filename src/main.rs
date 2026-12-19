@@ -8,8 +8,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use verent::{
-    execute, export_source, import_source, Diagnostic, Fault, Snapshot, MAX_JSON_BYTES,
-    MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES,
+    apply_edits, execute, export_source, handle_api_json, import_source, parse_operations_json,
+    Diagnostic, Fault, Snapshot, MAX_JSON_BYTES, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES,
 };
 
 /// A command failure: setup diagnostics or evaluator faults, both reported
@@ -44,6 +44,8 @@ fn help() {
     println!("  verent verify SNAPSHOT.json MODULE.FUNCTION [--solver PATH] [--timeout-ms N]");
     println!("  verent replay SNAPSHOT.json EVIDENCE_OR_COUNTEREXAMPLE.json");
     println!("  verent check-evidence SNAPSHOT.json EVIDENCE_OR_REPORT.json");
+    println!("  verent api SNAPSHOT.json REQUEST.json");
+    println!("  verent apply SNAPSHOT.json OPERATIONS.json");
     println!("  verent --version");
     println!("  verent --help");
 }
@@ -193,6 +195,47 @@ fn check_evidence_cmd(snapshot_path: &Path, input_path: &Path) -> Result<bool, D
     Ok(fresh)
 }
 
+fn read_input_or_stdin(path: &Path, limit: usize) -> Result<Vec<u8>, Diagnostic> {
+    if path == Path::new("-") {
+        let mut bytes = Vec::new();
+        io::stdin()
+            .take((limit + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|err| diagnostic("io", "/stdin", err.to_string()))?;
+        if bytes.len() > limit {
+            return Err(diagnostic(
+                "resource_limit",
+                "/stdin",
+                format!("input exceeds {limit} bytes"),
+            ));
+        }
+        Ok(bytes)
+    } else {
+        read(path, limit)
+    }
+}
+
+fn api_cmd(snapshot_path: &Path, request_path: &Path) -> Result<bool, Diagnostic> {
+    let snapshot = read_snapshot(snapshot_path)?;
+    let bytes = read_input_or_stdin(request_path, MAX_JSON_BYTES)?;
+    let response = handle_api_json(&snapshot, &bytes);
+    let ok = response.diagnostics.is_empty();
+    write_json_line(&response)?;
+    Ok(ok)
+}
+
+fn apply_cmd(snapshot_path: &Path, ops_path: &Path) -> Result<(), Diagnostic> {
+    let snapshot = read_snapshot(snapshot_path)?;
+    let bytes = read_input_or_stdin(ops_path, MAX_JSON_BYTES)?;
+    let ops = parse_operations_json(&bytes)?;
+    let candidate = apply_edits(&snapshot, &ops)?;
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(&candidate.canonical_json())
+        .and_then(|()| stdout.flush())
+        .map_err(|err| diagnostic("io", "/stdout", err.to_string()))
+}
+
 fn run(args: &[OsString]) -> Result<bool, Failure> {
     match args {
         [] => help(),
@@ -223,6 +266,12 @@ fn run(args: &[OsString]) -> Result<bool, Failure> {
                 Path::new(snapshot),
                 Path::new(evidence),
             )?);
+        }
+        [command, snapshot, request] if command == "api" => {
+            return Ok(api_cmd(Path::new(snapshot), Path::new(request))?);
+        }
+        [command, snapshot, ops] if command == "apply" => {
+            apply_cmd(Path::new(snapshot), Path::new(ops))?;
         }
         _ => {
             return Err(Failure::Diagnostic(diagnostic(

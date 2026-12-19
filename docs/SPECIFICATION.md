@@ -361,3 +361,75 @@ Note: `verent-exact:1` treats `u8`..`u64` and `i8`..`i64` exact bit-width semant
 7. SMT-LIB 2 adapter: `emit_smt2` emits valid `QF_BV` encoding with exact checked overflow/div-by-zero conditions; subprocess adapter verified with a mock solver script for `unsat`, `sat` (replayed → `DISPROVED`), `sat` (unreplayable → `UNKNOWN`), `unknown`, timeout (`UNKNOWN`), and missing binary (`UNKNOWN`).
 8. Unbounded/large-domain obligations beyond interval proof and `max_exact_domain` return `UNKNOWN` (never falsely `VERIFIED`).
 9. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. No M5+ work.
+
+## 13. Semantic agent interface (M5)
+
+### 13.1 Scope and compatibility
+
+M5 adds local semantic queries, budget-bounded context packages, typed edit operations, impact projection and the versioned API envelope (`api_version: 1`, refining §8) on top of validated immutable snapshots. No program schema changes occur: all schema 1, 2 and 3 canonical bytes, hashes and M1–M4 tests remain unchanged. Transactions, commit/abort, policy approval and persistent storage belong to M6.
+
+### 13.2 Queries and context packaging
+
+- `list_symbols`: filter by optional `module` (ID or name), `kind` (`module` | `type` | `function`), `name_prefix` and `name_contains`. Returns deterministic ID-sorted `SymbolSummary` entries (`id`, `kind`, `module` (null for modules), `name`, `revision`) without bodies.
+- `describe`: returns the single canonical record (`Module` | `TypeDef` | `Function`) for `entity`, plus its `kind` and `revision`, without rendering the rest of the program.
+- `dependencies`: takes `entity`, `direction` (`outgoing` | `incoming` | `both`) and optional `classes` (`Vec<EdgeKind>`). Returns deterministic sorted `Edge` lists derived from the snapshot.
+- `get_context`: takes `entity`, `goal` (`inspect` | `edit` | `verify`), `budget_bytes` (default `4096`) and optional `continuation` (for deterministic paging).
+  - Required material items (ordered): target entity, directly referenced `TypeDef` records (for parameter, let and return types), and directly called functions' **contract summaries** (`id`, `module`, `name`, `params`, `result`, `requires`, `ensures`, `revision` — no body).
+  - Optional items (when budget allows): direct callers' summaries (`goal = edit | verify`), callee bodies (`goal = verify` only when explicitly requested? By default summarize callees by contract and record `summarized_contract_only` in `omitted`!).
+  - Budget accounting measures compact UTF-8 JSON bytes of the serialized included items. Every excluded or summarized item MUST appear in `omitted` with `id`, `kind` and `reason` (`budget_exceeded` | `summarized_contract_only` | `depth_limit`).
+  - Set `truncated: true` whenever any item is omitted due to budget. Set `blocked: true` whenever the target itself or any required material item (`TypeDef` or callee contract summary) is omitted due to budget. Provide a non-null opaque `continuation` string when budget truncation leaves remaining items so callers know the package is incomplete and can page forward.
+
+### 13.3 Typed edit operations and impact projection
+
+Closed tagged enum `EditOp` (`#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]`):
+
+- `create_module`: `{id, name, imports}`
+- `create_type`: `{id, module, name, repr, bounds?}`
+- `create_function`: `{id, module, name, params, result, body, requires?, ensures?}`
+- `rename`: `{entity, expected_entity_revision, new_name}` (module, type or function; preserves logical ID and all ID-based references)
+- `replace_body`: `{entity, expected_entity_revision, body}` (function)
+- `replace_contracts`: `{entity, expected_entity_revision, requires, ensures}` (function)
+- `update_signature`: `{entity, expected_entity_revision, params, result}` (function)
+- `update_bounds`: `{entity, expected_entity_revision, bounds}` (type; `null` clears bounds)
+- `add_import`: `{module, expected_entity_revision, target_module}` (module)
+- `remove_entity`: `{entity, expected_entity_revision}` (module, type or function; dangling references fail validation)
+
+Edit rules:
+- Every op targeting an existing entity MUST match `expected_entity_revision` against `snapshot.revision(entity)` or fail with diagnostic code `stale_revision`.
+- Reject two ops targeting the same existing entity ID in one batch with `duplicate_edit`.
+- Automatically recompute each record's schema (1/2/3) and root program schema before invoking `Snapshot::accept`.
+- `apply_edits` never mutates the base snapshot; failed candidates return a `Diagnostic` and leave the base intact.
+
+`impact(snapshot, operations)` projects the consequences without committing:
+- Runs `apply_edits` to build the validated candidate (returns `Diagnostic` if rejected).
+- Emits `ImpactReport` with `base_snapshot_hash`, `candidate_snapshot_hash`, `changes` (`EntityChange { id, kind, change_kind, old_revision, new_revision }`), `impacted_entities` (`ImpactedEntity { id, kind, relation, distance }` covering transitive reverse dependencies via `dependents` — including callers whose own local revision stayed unchanged after a callee rename or body edit!), and `invalidated_obligations` (sorted obligation IDs for changed entities and transitively impacted functions).
+
+### 13.4 Versioned API envelope and CLI
+
+Extending §8, requests and responses use closed JSON objects with `api_version: 1`:
+- Request: `{ "api_version": 1, "op": "...", "snapshot": "<64-hex>", ... }` (reject unknown `api_version`, unknown/duplicate fields, trailing data, or `snapshot != loaded.hash()` with `stale_snapshot`).
+- Supported `op` values: `list_symbols`, `describe`, `dependencies`, `get_context`, `impact`, `apply`.
+- Response: `{ "api_version": 1, "snapshot": "<64-hex>", "entity": "<id>|null", "result": <object>|null, "diagnostics": [...] }`. Exactly one outcome: success has `result` non-null and `diagnostics: []`; failure has `result: null` and non-empty `diagnostics`.
+
+Public Rust crate-root exports:
+- Query/context: `SymbolKind`, `SymbolSummary`, `ListSymbolsFilter`, `EntityRecord`, `Direction`, `ContextGoal`, `ContextRequest`, `Omission`, `ContractSummary`, `ContextPackage`, `list_symbols`, `describe_entity`, `query_dependencies`, `get_context`
+- Edit/impact: `EditOp`, `ChangeKind`, `EntityChange`, `ImpactedEntity`, `ImpactReport`, `apply_edits`, `analyze_impact`
+- Envelope: `ApiRequest`, `ApiResponse`, `handle_api_json`
+
+CLI commands (flush stdout explicitly; setup failures emit `Diagnostic` JSON on stderr and exit 1):
+```sh
+verent api SNAPSHOT.json REQUEST.json
+verent apply SNAPSHOT.json OPERATIONS.json
+```
+`verent api` prints the closed `ApiResponse` JSON + LF to stdout (exits 0 on success, 1 when `diagnostics` is non-empty). `verent apply` accepts a JSON array of `EditOp` (or `{"operations":[...]}`) and prints canonical candidate snapshot JSON to stdout (exits 0 on success, 1 on diagnostic).
+
+### 13.5 M5 acceptance gates
+
+1. Preserve all M1–M4 tests, hashes and CLI behaviours unchanged.
+2. Discovery, local `describe`, `dependencies`, `get_context`, `impact` and `apply` work without reading or replacing whole `.vrn` source files.
+3. Context budgets: target, referenced `TypeDef`s and callee contract summaries included first; callees summarized by contract with `summarized_contract_only` omission; tight budgets set `truncated: true`, `blocked: true` when required material items don't fit, explicit `omitted` entries, and deterministic `continuation` paging that eventually visits remaining items with no silent drops.
+4. Optimistic concurrency: stale `expected_entity_revision`, mismatched request `snapshot` hash, and duplicate same-entity edits in one batch fail closed (`stale_revision`, `stale_snapshot`, `duplicate_edit`).
+5. Typed edits: every `EditOp` works, schema automatically upgrades/downgrades (1↔2↔3) cleanly, invalid edits (dangling refs, type errors, bad contracts, recursion) fail `Snapshot::accept` and leave the base snapshot untouched.
+6. W7 fixture ([benchmarks/w7_refactor.json](../benchmarks/w7_refactor.json), `examples/w7_utility.{vrn,manifest.json}`): rename a shared utility called across multiple modules using `rename` — logical ID preserved, all caller local revisions unchanged, `impact` reports changed utility + unchanged callers as impacted + invalidated obligations, and source export/re-import with manifest reproduces the exact renamed snapshot.
+7. Closed API envelope rejects wrong `api_version`, unknown fields, duplicate keys, trailing data, and malformed JSON; `verent api` and `verent apply` CLI tests pass.
+8. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. No M6+ work.

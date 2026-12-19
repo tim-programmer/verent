@@ -6,7 +6,7 @@ Verent 0.1.0 · repository and CLI `verent` · source extension `.vrn`
 
 Verent is a programming system for AI authors and human reviewers. Its Rust kernel works directly with a structured program. References use stable logical IDs so a caller can survive a callee rename without a source rewrite.
 
-**M0 through M4 are accepted.** The kernel checks structure, scope, scalar types and contracts (schema 3), then produces immutable snapshots. The source view supports import, export and inspection. A bounded reference interpreter evaluates scalar functions with checked faults, and the verifier checks contract and safety obligations with replayable counterexamples and a pluggable `QF_BV` SMT-LIB 2 adapter. Semantic agent protocols and transactions remain future work. See [current results and limitations](docs/STATUS.md).
+**M0 through M5 are accepted.** The kernel checks structure, scope, scalar types and contracts (schema 3), then produces immutable snapshots. The source view supports import, export and inspection. A bounded reference interpreter evaluates scalar functions with checked faults, the verifier checks contract and safety obligations with replayable counterexamples and a pluggable `QF_BV` SMT-LIB 2 adapter, and the semantic agent interface provides local queries, budget-bounded context packages, typed edits, impact projection and a closed `api_version: 1` JSON API. Transactions and governance remain future work. See [current results and limitations](docs/STATUS.md).
 
 ## 1. Build and test
 
@@ -96,7 +96,21 @@ verify_dir=$(mktemp -d)
 
 `verent verify` writes a `VerifyReport` JSON document to stdout and exits 0 only when every obligation is `VERIFIED` and non-vacuous. Use `verent replay` to confirm a recorded counterexample against a snapshot, and pass `--solver PATH` or `--timeout-ms N` to configure an external SMT-LIB 2 solver. See the [contract and verifier rules](docs/SPECIFICATION.md#12-contracts-and-verifier-m4).
 
-## 6. Project memory
+## 6. Query and edit semantically (W7)
+
+Import [the multi-module W7 utility fixture](examples/w7_utility.vrn) with its [manifest](examples/w7_utility.manifest.json), then discover symbols via `verent api` without reading the `.vrn` file.
+
+```sh
+m5_dir=$(mktemp -d)
+./target/debug/verent import examples/w7_utility.vrn examples/w7_utility.manifest.json > "$m5_dir/w7.json"
+hash=$(./target/debug/verent inspect "$m5_dir/w7.json" | python3 -c "import json,sys; print(json.load(sys.stdin)['hash'])")
+printf '{"api_version":1,"op":"list_symbols","snapshot":"%s","filter":{"kind":"function"}}\n' "$hash" \
+  | ./target/debug/verent api "$m5_dir/w7.json" -
+```
+
+Use `describe`, `dependencies`, `get_context`, `impact` and `apply` in the same `api_version: 1` envelope, or run `verent apply SNAPSHOT.json OPERATIONS.json` to emit a validated candidate snapshot. See the [M5 interface specification](docs/SPECIFICATION.md#13-semantic-agent-interface-m5).
+
+## 7. Project memory
 
 - [Specification and wire format](docs/SPECIFICATION.md)
 - [Architecture and trust boundary](docs/ARCHITECTURE.md)

@@ -24,7 +24,7 @@ The historical [§10 plan](AI_NATIVE_LANGUAGE_SPEC_v0.1.md#10-milestone-plan) de
 
 ## M5 · Semantic agent interface
 
-**Planned.** Depends on M4. Enable local inspection and structured edits through queries, context packages, dependency and impact reports and typed operations. Require discovery, update and rename without reading or replacing a whole source file, explicit budget omissions and W7 passing.
+**Accepted 2026-12-19.** Depends on M4. Enable local inspection and structured edits through queries, context packages, dependency and impact reports and typed operations. Require discovery, update and rename without reading or replacing a whole source file, explicit budget omissions and W7 passing. [M5 evidence](STATUS.md#8-m5-evidence) records `list_symbols`, `describe`, `dependencies`, budget-bounded `get_context`, typed `EditOp`, `analyze_impact`, `api_version: 1` CLI (`verent api`/`verent apply`), W7 round trips and all 186 tests passing in both debug and release.
 
 ## M6 · Transactions and governance
 

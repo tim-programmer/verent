@@ -127,7 +127,15 @@ The interpreter charges before each function, statement and expression. In the A
 
 `SolverOption::BuiltInOnly` runs `verent-exact:1`: exact finite-domain enumeration (using checked `i128` arithmetic and truncation-toward-zero division matching M3) up to `max_exact_domain` (default `65_536`), and sound integer interval propagation with antecedent narrowing on larger domains. `SolverOption::SmtLib(path)` uses [src/smt.rs](../src/smt.rs) to emit exact double-width `QF_BV` SMT-LIB 2 scripts, invoke the solver subprocess with a `timeout_ms` deadline (default `5_000`), and replay any `sat` model before reporting `DISPROVED`. `SolverOption::Auto` tries the built-in verifier first and falls back to `z3` on `PATH` when present for `UNKNOWN` obligations. [src/verify_cli.rs](../src/verify_cli.rs) exposes `verent verify`, `verent replay` and `verent check-evidence`.
 
-## 7. Trust and future extension
+## 7. Semantic agent interface
+
+[src/query.rs](../src/query.rs), [src/edit.rs](../src/edit.rs) and [src/api.rs](../src/api.rs) layer stateless local queries, budget-bounded context packaging, typed edits, impact projection and the closed `api_version: 1` envelope on top of immutable `Snapshot` (schemas 1–3) with zero changes to program records.
+
+- Queries (`list_symbols`, `describe_entity`, `query_dependencies`, `get_context`) read normalized snapshot slices and indexes directly without rendering whole `.vrn` files. `get_context` orders required material items (target, referenced `TypeDef` records, callee contract summaries) before optional caller summaries, measures compact JSON byte usage, records every exclusion (`summarized_contract_only`, `budget_exceeded`), flags `truncated`/`blocked`, and emits deterministic `offset:<N>` `continuation` tokens.
+- Edits (`apply_edits`) clone a detached `Program`, verify `expected_entity_revision` against the base snapshot (`stale_revision`), reject same-entity duplicate edits in a batch (`duplicate_edit`), recompute record and root schemas (`1`/`2`/`3`), and validate through `Snapshot::accept`. `analyze_impact` computes entity changes, transitive reverse-dependency impact (including unchanged callers whose callee changed), and sorted `invalidated_obligations`.
+- `handle_api_json` enforces the closed `api_version: 1` envelope, rejects mismatched snapshot hashes (`stale_snapshot`), and dispatches `list_symbols`, `describe`, `dependencies`, `get_context`, `impact` and `apply`. The CLI exposes `verent api` (file or `-` stdin) and `verent apply`.
+
+## 8. Trust and future extension
 
 The validation boundary trusts Rust, the locked serialization and digest libraries, local validation logic and available host resources. Wire input is untrusted. Computed indexes and fingerprints never come from a document. The library gives no tamper authentication, persistent ID registry, concurrency control, remote isolation or storage durability. All author-supplied IDs require checking in each candidate. Programs can only select the interpreter’s scalar operations. They cannot issue host commands or access files, devices or network resources. The CLI reads the requested files before evaluation.
 
