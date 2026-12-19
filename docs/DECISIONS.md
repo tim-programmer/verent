@@ -83,3 +83,31 @@ This log preserves the context for the [current specification](SPECIFICATION.md)
 - Classify integer CLI arguments by spelling, not carrier width. Any canonically spelled integer (`0|-?[1-9][0-9]*`) for an integer parameter is forwarded to `execute`; values outside the primitive domain — including magnitudes beyond `i128` — report `Fault` (`invalid_value` at step 1 after entry charge). Refinement violations report `Fault` (`refinement`).
 - Write `verent run` success output as compact JSON followed by one LF to stdout, flushed explicitly (matching `inspect` and M2-D02). Emit `Fault` JSON on stderr in §11.2 field order (`code`, `function`, `steps`, `message`) with one LF.
 - Interpret §11.1 domain containment for `widen<T>(expr)` inclusively so identity widening (`widen<T>(x: T)`) is accepted.
+
+## D020 · Additive schema 3 for function contracts
+
+**Accepted design for M4.** Extending D015, add optional trailing `requires` and `ensures` predicate arrays to `Function`. Empty arrays are omitted from canonical JSON so all schema 1 and schema 2 records keep their exact bytes and hashes. A function with at least one `requires` or `ensures` clause has record schema 3; the root program schema is the maximum record schema across all top-level entities. Use the record's own schema in the §4 hash domain prefix (`verent:function:3\0`, `verent:snapshot:3\0`). Keep the identity manifest at schema 1 because contracts belong to existing function IDs.
+
+## D021 · Pure-Rust exact verifier plus pluggable SMT-LIB 2 adapter
+
+**Accepted design for M4.** No external SMT solver is installed in the baseline environment. Provide both:
+
+- A zero-dependency pure-Rust verifier (`verent-exact:1`) combining sound integer interval propagation (for safety and range obligations across arbitrary widths) and exact finite-domain enumeration (when the product of parameter domain sizes is at most 65,536, matching M3 evaluation semantics exactly).
+- A pure-Rust `QF_BV` SMT-LIB 2 encoder and subprocess solver adapter (`src/smt.rs`) that invokes a caller-supplied solver binary (or `z3` when found in `PATH` under `Auto`) with a 5-second default per-obligation timeout.
+
+Every obligation that cannot be soundly proved or disproved yields `UNKNOWN`. Every `DISPROVED` outcome MUST carry a concrete counterexample confirmed by replaying the M3 evaluator (`execute`) against the exact snapshot; unreplayable solver models downgrade to `UNKNOWN`. Vacuous preconditions are detected via a separate `precondition_sat` obligation and flag dependent obligations with `vacuous: true`.
+
+## D022 · Retain D013 rename heuristic for M4
+
+**Accepted by project owner during M4 planning.** Keep D013's single-pair rename heuristic in the identity manifest. M4 evidence binds `snapshot_hash`, `entity_revision`, `formula_hash`, and `verifier` identity, so any content change marks prior evidence `STALE` even when a logical ID is reused. Revisit rename provenance before M6 strict publication if needed.
+
+## D023 · M4 contract and replay clarifications
+
+**Accepted during M4.** Resolve minor edge cases surfaced during independent test design:
+
+- `implies` (`==>`) is short-circuit `!left || right`; therefore `x != 0u8 ==> 1u8 / x == 0u8` is safe, whereas `x == 0u8 ==> 1u8 / x == 0u8` evaluates `1u8 / 0u8` at `x = 0` and faults.
+- Reject explicit empty `"requires": []` and `"ensures": []` arrays in input JSON (closed schema; omitted when empty).
+- `!=` lowers to `!(a == b)` and is permitted on any equal types (`Op::Eq`), not only integers. `ensures` before `requires` in source is rejected.
+- When `precondition_sat` is `DISPROVED`, dependent `safety`, `ensures:<i>:safety` and `ensures:<i>` obligations carry `vacuous: true`.
+- `replay_counterexample` validates entry parameter types/refinements and `requires`, and for fault counterexamples requires both matching `fault.code` and `fault.function`. It replays via M3 `execute` (which does not evaluate contracts directly).
+- `solve_with_smtlib` avoids blocking on inherited grandchild pipes on timeout by skipping thread joins after `child.kill()` + `child.wait()`; grandchild cleanup is best-effort without OS process-group kill or `unsafe`.

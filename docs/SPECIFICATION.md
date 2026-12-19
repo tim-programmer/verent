@@ -268,3 +268,96 @@ verent run SNAPSHOT.json MODULE.FUNCTION [--steps N] [ARG ...]
 Default 100,000 steps. Arguments use canonical unsuffixed decimal, true, false or () according to signature. Emit JSON `{"value":{"int":{"ty":"u32","value":"3300"}},"steps":8}` for ADC input 4095. In general encode the actual step count and use §2 literal shapes including bool and unit. Faults use JSON on stderr and nonzero status. CLI setup failures may use diagnostics. Revalidate the snapshot. No verification or state publication.
 
 Plan and acceptance order: extend checker, wire and source projections, implement evaluator and CLI, then run W1 and W2 end to end. [W1](../benchmarks/w1_adc.json) uses `examples/adc.vrn`, `metrology.adc_to_mv` and the ADC equation from the draft. [W2](../benchmarks/w2_counter.json) uses `examples/counter.vrn`, `sequence.next_saturating` and `sequence.next_wrapping` with explicit conditionals at 255. Require all 4,096 ADC inputs, both endpoints, 4,095 adjacent pairs, outside-domain rejection and all 512 counter results. Independently check all widths, faults, conversions, lazy paths, calls, refinement boundaries, precise budgets, deep call chains, malformed candidates and round trips. Preserve all prior gates. No contracts, solver or M4 work.
+
+## 12. Contracts and verifier (M4)
+
+### 12.1 Contract representation and schema 3
+
+This extends the snapshot model additively per D020. All schema 1 and schema 2 programs keep their exact canonical bytes and hashes. `Function` gains optional trailing fields `requires:[Pred]` and `ensures:[Pred]`, omitted from JSON when empty. A `Function` with non-empty `requires` or `ensures` has record schema 3; otherwise schema 2 (if its body uses M3 expressions) or 1. The root `Program` schema is the maximum record schema across all top-level entities. Hash domains use the record's own schema (`verent:function:3\0`, `verent:snapshot:3\0`). Reject inconsistent schemas. The identity manifest stays at schema 1.
+
+```text
+Function += requires:[Pred], ensures:[Pred]   // omitted when empty
+Pred      = param(Id) | result | int({ty:Primitive, value:String}) | bool(Boolean) | unit
+          | not(Pred) | implies({left:Pred, right:Pred})
+          | binary({op:Op, left:Pred, right:Pred})
+          | widen({ty:Primitive, value:Pred})
+```
+
+Validation rules for `Pred`:
+- `param(Id)` MUST reference one of the owning function's parameters (no locals or other functions' parameters).
+- `result` is allowed only inside `ensures` and has the owning function's declared return type.
+- `not` requires and yields `bool`. `implies` requires and yields `bool` with short-circuit semantics `!left || right`.
+- `binary` follows §3 operand and result typing rules (equal underlying primitives, arithmetic/lt require integers, eq accepts equal types, and/or require bool).
+- `widen` requires an integer operand and integer target whose domain contains the entire source primitive domain (inclusive, per D019).
+- Every top-level `requires` and `ensures` predicate MUST have underlying type `bool`.
+- No calls, conditionals, narrowing conversions, locals, heap, effects or quantifiers inside predicates.
+- Enforce `MAX_EXPRESSION_DEPTH` (32) along every root-to-leaf path in `Pred`.
+
+### 12.2 Source view for contracts
+
+In `.vrn`, `requires` and `ensures` clauses follow `-> ReturnType` before `{`, each on its own 4-space-indented line (`requires` clauses first, then `ensures` clauses). Reserve keywords `requires` and `ensures` (backtick-escape colliding user identifiers; legacy records re-export escaped). `result` is contextual inside `ensures` (like `value` inside `where`).
+
+Predicate expressions support §6/§11 atoms plus:
+- Prefix `!` (boolean negation, tighter than `*`/`/`).
+- Derived integer comparisons lowered at parse/resolve time: `!=` (`!(a == b)`), `<=` (`!(b < a)`), `>` (`b < a`), `>=` (`!(a < b)`).
+- Implication `==>` (right-associative, looser than `||`).
+- `widen<T>(pred)` with contextual integer literal typing matching §10/§11.
+
+Canonical export renders `not` as `!pred`, `implies` as `left ==> right`, `widen` as `widen<T>(pred)`, explicit integer suffixes, and parentheses around nested binary/implies operands so re-import reproduces the exact `Pred` tree, canonical bytes, hashes and manifest.
+
+### 12.3 Obligations, evidence and statuses
+
+Closed enums (JSON strings in `SCREAMING_SNAKE_CASE`):
+
+- `Status`: `VERIFIED`, `DISPROVED`, `UNKNOWN`, `NOT_RUN`, `STALE`, `ASSUMED`
+- `ObligationKind`: `PREDICATE_SAFETY`, `PRECONDITION_SAT`, `SAFETY`, `POSTCONDITION`
+
+For a verified function `f`, generate deterministic obligations with stable IDs:
+- `<fn_id>:requires:<i>:safety` (`PREDICATE_SAFETY`) for each `requires[i]` (checks no overflow/div-by-zero in the predicate itself under parameter refinements and preceding `requires` clauses).
+- `<fn_id>:precondition_sat` (`PRECONDITION_SAT`) checks whether parameter refinements and all `requires` clauses are jointly satisfiable. If provably unsatisfiable, status is `DISPROVED` (vacuous precondition).
+- `<fn_id>:safety` (`SAFETY`) checks body execution produces no arithmetic, division, conversion, refinement or callee-precondition fault for any input satisfying parameter refinements and `requires`.
+- `<fn_id>:ensures:<i>:safety` (`PREDICATE_SAFETY`) for each `ensures[i]` under parameter refinements, `requires` and the executed `result`.
+- `<fn_id>:ensures:<i>` (`POSTCONDITION`) checks `ensures[i]` holds for every input satisfying parameter refinements and `requires` (with safe execution).
+
+Each `Evidence` record (`schema: 1`) carries `id`, `kind`, `function`, `index` (optional), `status`, `vacuous` (bool), `snapshot_hash`, `entity_revision`, `formula_hash` (SHA-256 over canonical obligation representation with domain `verent:obligation:1\0`), `verifier` (name and version, e.g. `verent-exact:1` or `z3:4.13.0`), `assumptions` (list of strings), `counterexample` (optional) and `detail`.
+
+When `precondition_sat` is `DISPROVED`, dependent `safety` and `postcondition` obligations MUST set `vacuous: true`. A `DISPROVED` safety or postcondition obligation MUST carry a `Counterexample` (`function`, `args`, `observed`, `fault`, `expected`, `replayed`) with `replayed: true` confirmed by executing the M3 interpreter (`execute`) on the exact snapshot. Any solver counterexample that fails replay MUST downgrade to `UNKNOWN`.
+
+`check_evidence(snapshot, evidence)` returns `STALE` whenever `evidence.snapshot_hash != snapshot.hash()`, `snapshot.revision(&evidence.function) != Some(evidence.entity_revision.as_str())`, or the freshly derived obligation `id`/`formula_hash` does not match `evidence`. Importing a program never trusts embedded or prior evidence.
+
+### 12.4 Public API and CLI
+
+Crate-root exports:
+- `Status`, `ObligationKind`, `Evidence`, `Counterexample`, `VerifyReport`, `VerifyOptions`, `SolverOption`
+- `verify_function(snapshot: &Snapshot, function: &str, options: &VerifyOptions) -> Result<VerifyReport, Diagnostic>`
+- `check_evidence(snapshot: &Snapshot, evidence: &Evidence) -> Status`
+- `replay_counterexample(snapshot: &Snapshot, counterexample: &Counterexample) -> Result<bool, Diagnostic>`
+- `emit_smt2(snapshot: &Snapshot, function: &str, obligation_id: &str) -> Result<String, Diagnostic>`
+
+CLI commands (all write JSON + one LF to stdout with explicit flush; setup failures emit `Diagnostic` JSON on stderr and exit 1):
+```sh
+verent verify SNAPSHOT.json MODULE.FUNCTION [--solver PATH] [--timeout-ms N]
+verent replay SNAPSHOT.json EVIDENCE_OR_COUNTEREXAMPLE.json
+verent check-evidence SNAPSHOT.json EVIDENCE_OR_REPORT.json
+```
+
+`verent verify` exits 0 only when every obligation is `VERIFIED` and non-vacuous; otherwise it still writes the full `VerifyReport` JSON to stdout and exits 1. `verent replay` exits 0 when the counterexample reproduces its recorded failure, else 1. `verent check-evidence` exits 0 when no evidence record is `STALE`, else 1.
+
+`Verifier` backends per D021:
+- `BuiltInOnly`: pure-Rust `verent-exact:1` (sound interval propagation + exact finite-domain enumeration up to `max_exact_domain`, default `65_536`).
+- `SmtLib(PathBuf)`: pure-Rust `QF_BV` SMT-LIB 2 encoder invoking the external binary with `timeout_ms` (default `5_000`).
+- `Auto` (default): tries `BuiltInOnly`, falls back to `z3` in `PATH` if present for `UNKNOWN` obligations, otherwise returns `UNKNOWN`.
+
+Note: `verent-exact:1` treats `u8`..`u64` and `i8`..`i64` exact bit-width semantics with checked i128 arithmetic and truncation-toward-zero division. It MUST NOT claim `VERIFIED` unless either interval over-approximation proves the property unconditionally or every valid input tuple in the exact domain has been checked. Unsupported or inconclusive cases yield `UNKNOWN`.
+
+### 12.5 M4 acceptance gates
+
+1. Preserve all M1, M2 and M3 tests, hashes and CLI behaviours unchanged.
+2. Schema 3 round trips: refined + contracted ADC example (`examples/adc_verified.vrn` + manifest) and counterexample/edge cases round-trip identically (program, IDs, bytes, hashes, manifest); schema 1/2 hashes unchanged; `requires`/`ensures` rejected as unescaped names and legacy records re-export escaped; depth 32/33 enforced on `Pred`.
+3. Correct `adc_to_mv` with `ensures result <= 3300u32`, `ensures sample == 0u16 ==> result == 0u32`, `ensures sample == 4095u16 ==> result == 3300u32` achieves `VERIFIED` on all obligations with `vacuous: false`.
+4. Constant-zero `adc_to_mv` body (`return 0u32;`) is well-typed but `DISPROVED` on `sample == 4095u16 ==> result == 3300u32` with a replayed counterexample (`sample = 4095`, `observed = 0`, `replayed = true`).
+5. Vacuity tests: unsatisfiable `requires` (e.g. `sample < 10u16 && sample > 20u16` or `false`) produces `DISPROVED` on `precondition_sat` and `vacuous: true` on dependent obligations.
+6. Stale-evidence tests: body edit, contract edit, referenced refined-type bound edit, callee change, and hash/revision mismatch all yield `STALE` from `check_evidence`.
+7. SMT-LIB 2 adapter: `emit_smt2` emits valid `QF_BV` encoding with exact checked overflow/div-by-zero conditions; subprocess adapter verified with a mock solver script for `unsat`, `sat` (replayed → `DISPROVED`), `sat` (unreplayable → `UNKNOWN`), `unknown`, timeout (`UNKNOWN`), and missing binary (`UNKNOWN`).
+8. Unbounded/large-domain obligations beyond interval proof and `max_exact_domain` return `UNKNOWN` (never falsely `VERIFIED`).
+9. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. No M5+ work.

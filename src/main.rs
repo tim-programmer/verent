@@ -1,6 +1,7 @@
 #[path = "../examples/add/demo.rs"]
 mod demo;
 mod run_args;
+mod verify_cli;
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -40,6 +41,9 @@ fn help() {
         run_args::DEFAULT_STEPS,
         verent::MAX_STEPS
     );
+    println!("  verent verify SNAPSHOT.json MODULE.FUNCTION [--solver PATH] [--timeout-ms N]");
+    println!("  verent replay SNAPSHOT.json EVIDENCE_OR_COUNTEREXAMPLE.json");
+    println!("  verent check-evidence SNAPSHOT.json EVIDENCE_OR_REPORT.json");
     println!("  verent --version");
     println!("  verent --help");
 }
@@ -132,6 +136,15 @@ fn cleanup(path: &Path, mut error: Diagnostic) -> Diagnostic {
     error
 }
 
+fn write_json_line(value: &impl serde::Serialize) -> Result<(), Diagnostic> {
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, value)
+        .map_err(|err| diagnostic("io", "/stdout", err.to_string()))?;
+    writeln!(stdout)
+        .and_then(|()| stdout.flush())
+        .map_err(|err| diagnostic("io", "/stdout", err.to_string()))
+}
+
 fn inspect(path: &Path) -> Result<(), Diagnostic> {
     let snapshot = read_snapshot(path)?;
     #[derive(serde::Serialize)]
@@ -143,12 +156,7 @@ fn inspect(path: &Path) -> Result<(), Diagnostic> {
         hash: snapshot.hash(),
         program: snapshot.program(),
     };
-    let mut stdout = io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &value)
-        .map_err(|err| diagnostic("io", "/stdout", err.to_string()))?;
-    writeln!(stdout)
-        .and_then(|()| stdout.flush())
-        .map_err(|err| diagnostic("io", "/stdout", err.to_string()))
+    write_json_line(&value)
 }
 
 fn run_function(path: &Path, args: &[OsString]) -> Result<(), Failure> {
@@ -158,16 +166,34 @@ fn run_function(path: &Path, args: &[OsString]) -> Result<(), Failure> {
     let values = run_args::arguments(&snapshot, function, invocation.args)?;
     let execution =
         execute(&snapshot, &function.id, &values, invocation.steps).map_err(Failure::Fault)?;
-    let mut stdout = io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &execution)
-        .map_err(|err| diagnostic("io", "/stdout", err.to_string()))?;
-    writeln!(stdout)
-        .and_then(|()| stdout.flush())
-        .map_err(|err| diagnostic("io", "/stdout", err.to_string()))?;
+    write_json_line(&execution)?;
     Ok(())
 }
 
-fn run(args: &[OsString]) -> Result<(), Failure> {
+fn verify_cmd(path: &Path, args: &[OsString]) -> Result<bool, Diagnostic> {
+    let snapshot = read_snapshot(path)?;
+    let (report, ok) = verify_cli::run_verify(&snapshot, args)?;
+    write_json_line(&report)?;
+    Ok(ok)
+}
+
+fn replay_cmd(snapshot_path: &Path, input_path: &Path) -> Result<bool, Diagnostic> {
+    let snapshot = read_snapshot(snapshot_path)?;
+    let bytes = read(input_path, MAX_JSON_BYTES)?;
+    let (output, confirmed) = verify_cli::run_replay(&snapshot, &bytes)?;
+    write_json_line(&output)?;
+    Ok(confirmed)
+}
+
+fn check_evidence_cmd(snapshot_path: &Path, input_path: &Path) -> Result<bool, Diagnostic> {
+    let snapshot = read_snapshot(snapshot_path)?;
+    let bytes = read(input_path, MAX_JSON_BYTES)?;
+    let (output, fresh) = verify_cli::run_check_evidence(&snapshot, &bytes)?;
+    write_json_line(&output)?;
+    Ok(fresh)
+}
+
+fn run(args: &[OsString]) -> Result<bool, Failure> {
     match args {
         [] => help(),
         [flag] if flag == "--help" => help(),
@@ -186,6 +212,18 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, snapshot, rest @ ..] if command == "run" => {
             run_function(Path::new(snapshot), rest)?
         }
+        [command, snapshot, rest @ ..] if command == "verify" => {
+            return Ok(verify_cmd(Path::new(snapshot), rest)?);
+        }
+        [command, snapshot, evidence] if command == "replay" => {
+            return Ok(replay_cmd(Path::new(snapshot), Path::new(evidence))?);
+        }
+        [command, snapshot, evidence] if command == "check-evidence" => {
+            return Ok(check_evidence_cmd(
+                Path::new(snapshot),
+                Path::new(evidence),
+            )?);
+        }
         _ => {
             return Err(Failure::Diagnostic(diagnostic(
                 "usage",
@@ -194,13 +232,14 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
             )))
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match run(&args) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) => std::process::ExitCode::FAILURE,
         Err(failure) => {
             let mut stderr = io::stderr().lock();
             let _ = match failure {

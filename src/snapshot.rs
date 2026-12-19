@@ -189,7 +189,7 @@ fn check_wire_depth(wire: &Value) -> Result<(), Diagnostic> {
                 // expression nesting site, irrespective of other wire shapes.
                 let depth = depth
                     + usize::from(
-                        ["binary", "call", "if", "widen", "convert"]
+                        ["binary", "call", "if", "widen", "convert", "not", "implies"]
                             .iter()
                             .any(|&key| fields.contains_key(key)),
                     );
@@ -221,8 +221,32 @@ fn check_depth(program: &mut Program) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+fn pred_over_depth(pred: &Pred) -> bool {
+    let mut stack = vec![(pred, 1)];
+    while let Some((pred, depth)) = stack.pop() {
+        if depth > MAX_EXPRESSION_DEPTH {
+            return true;
+        }
+        match pred {
+            Pred::Not(inner) => stack.push((inner, depth + 1)),
+            Pred::Implies { left, right } | Pred::Binary { left, right, .. } => {
+                stack.push((left, depth + 1));
+                stack.push((right, depth + 1));
+            }
+            Pred::Widen { value, .. } => stack.push((value, depth + 1)),
+            Pred::Param(_) | Pred::Result | Pred::Int { .. } | Pred::Bool(_) | Pred::Unit => {}
+        }
+    }
+    false
+}
+
 fn over_depth(program: &Program) -> Option<String> {
     for function in &program.functions {
+        if function.requires.iter().any(pred_over_depth)
+            || function.ensures.iter().any(pred_over_depth)
+        {
+            return Some(function.id.clone());
+        }
         let mut stack = Vec::new();
         for stmt in &function.body {
             let expr = match stmt {
@@ -261,9 +285,26 @@ fn over_depth(program: &Program) -> Option<String> {
     None
 }
 
+fn drain_preds(preds: Vec<Pred>) {
+    let mut stack = preds;
+    while let Some(pred) = stack.pop() {
+        match pred {
+            Pred::Not(inner) => stack.push(*inner),
+            Pred::Implies { left, right } | Pred::Binary { left, right, .. } => {
+                stack.push(*left);
+                stack.push(*right);
+            }
+            Pred::Widen { value, .. } => stack.push(*value),
+            Pred::Param(_) | Pred::Result | Pred::Int { .. } | Pred::Bool(_) | Pred::Unit => {}
+        }
+    }
+}
+
 fn drain_expressions(program: &mut Program) {
     let mut stack = Vec::new();
     for function in &mut program.functions {
+        drain_preds(std::mem::take(&mut function.requires));
+        drain_preds(std::mem::take(&mut function.ensures));
         for stmt in std::mem::take(&mut function.body) {
             stack.push(match stmt {
                 Stmt::Let { value, .. } | Stmt::Return(value) => value,
@@ -339,6 +380,8 @@ mod tests {
                     }],
                     result: ty.clone(),
                     body: vec![Stmt::Return(Expr::Read("identity_arg".into()))],
+                    requires: vec![],
+                    ensures: vec![],
                 },
                 Function {
                     schema: 1,
@@ -352,6 +395,8 @@ mod tests {
                     }],
                     result: ty,
                     body: vec![Stmt::Return(expr)],
+                    requires: vec![],
+                    ensures: vec![],
                 },
             ],
         }
@@ -376,5 +421,57 @@ mod tests {
         // Too deep even to be a well-formed JSON wire document.
         let bytes = serde_json::to_vec(&nested_calls(50)).unwrap();
         assert!(Snapshot::from_json(&bytes).is_err());
+    }
+
+    fn nested_pred_not(depth: usize) -> Program {
+        let mut pred = Pred::Bool(true);
+        for _ in 1..depth {
+            pred = Pred::Not(Box::new(pred));
+        }
+        let ty = TypeRef::Primitive(Primitive::Bool);
+        Program {
+            schema: 3,
+            modules: vec![Module {
+                schema: 1,
+                id: "m".into(),
+                name: "m".into(),
+                imports: vec![],
+            }],
+            types: vec![],
+            functions: vec![Function {
+                schema: 3,
+                id: "f".into(),
+                module: "m".into(),
+                name: "f".into(),
+                params: vec![],
+                result: ty,
+                body: vec![Stmt::Return(Expr::Bool(true))],
+                requires: vec![pred],
+                ensures: vec![],
+            }],
+        }
+    }
+
+    #[test]
+    fn pred_depth_limits_and_closed_wire_empty_arrays() {
+        let ok = Snapshot::accept(nested_pred_not(MAX_EXPRESSION_DEPTH)).unwrap();
+        assert_eq!(ok.program().schema, 3);
+        let round = Snapshot::from_json(&ok.canonical_json()).unwrap();
+        assert_eq!(ok.hash(), round.hash());
+
+        let err = Snapshot::accept(nested_pred_not(50_000)).unwrap_err();
+        assert_eq!(err.code, "resource_limit");
+
+        let too_deep_json = serde_json::to_vec(&nested_pred_not(MAX_EXPRESSION_DEPTH + 1)).unwrap();
+        assert_eq!(
+            Snapshot::from_json(&too_deep_json).unwrap_err().code,
+            "resource_limit"
+        );
+
+        let explicit_empty = br#"{"schema":1,"modules":[{"schema":1,"id":"m","name":"m","imports":[]}],"types":[],"functions":[{"schema":1,"id":"f","module":"m","name":"f","params":[],"result":{"primitive":"bool"},"body":[{"return":{"bool":true}}],"requires":[]}]}"#;
+        assert_eq!(
+            Snapshot::from_json(explicit_empty).unwrap_err().code,
+            "decode"
+        );
     }
 }

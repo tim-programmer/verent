@@ -23,8 +23,42 @@ pub(super) struct Function {
     pub name: String,
     pub params: Vec<Binding>,
     pub result: Type,
+    pub requires: Vec<PredExpr>,
+    pub ensures: Vec<PredExpr>,
     pub lets: Vec<(Binding, Expr)>,
     pub result_expr: Expr,
+}
+
+#[derive(Debug)]
+pub(super) struct PredExpr {
+    pub kind: PredKind,
+    height: usize,
+}
+
+#[derive(Debug)]
+pub(super) enum PredKind {
+    Param(String),
+    Result,
+    Int {
+        ty: Option<Primitive>,
+        value: String,
+    },
+    Bool(bool),
+    Unit,
+    Not(Box<PredExpr>),
+    Implies {
+        left: Box<PredExpr>,
+        right: Box<PredExpr>,
+    },
+    Binary {
+        op: Op,
+        left: Box<PredExpr>,
+        right: Box<PredExpr>,
+    },
+    Widen {
+        ty: Primitive,
+        value: Box<PredExpr>,
+    },
 }
 
 #[derive(Debug)]
@@ -156,29 +190,35 @@ impl<'a> Lexer<'a> {
             self.scan_word();
             TokenKind::Number(&self.source[offset..self.offset])
         } else {
-            let symbol = match bytes.get(offset..offset + 2) {
-                Some(b"->") => "->",
-                Some(b"==") => "==",
-                Some(b"&&") => "&&",
-                Some(b"||") => "||",
-                Some(b"<=") => "<=",
-                _ => match first {
-                    b';' => ";",
-                    b'=' => "=",
-                    b'(' => "(",
-                    b')' => ")",
-                    b'{' => "{",
-                    b'}' => "}",
-                    b':' => ":",
-                    b',' => ",",
-                    b'.' => ".",
-                    b'+' => "+",
-                    b'-' => "-",
-                    b'*' => "*",
-                    b'/' => "/",
-                    b'<' => "<",
-                    b'>' => ">",
-                    _ => return Err(syntax(self.source, offset, "unexpected character")),
+            let symbol = match bytes.get(offset..offset + 3) {
+                Some(b"==>") => "==>",
+                _ => match bytes.get(offset..offset + 2) {
+                    Some(b"->") => "->",
+                    Some(b"==") => "==",
+                    Some(b"!=") => "!=",
+                    Some(b"&&") => "&&",
+                    Some(b"||") => "||",
+                    Some(b"<=") => "<=",
+                    Some(b">=") => ">=",
+                    _ => match first {
+                        b';' => ";",
+                        b'=' => "=",
+                        b'(' => "(",
+                        b')' => ")",
+                        b'{' => "{",
+                        b'}' => "}",
+                        b':' => ":",
+                        b',' => ",",
+                        b'.' => ".",
+                        b'+' => "+",
+                        b'-' => "-",
+                        b'*' => "*",
+                        b'/' => "/",
+                        b'<' => "<",
+                        b'>' => ">",
+                        b'!' => "!",
+                        _ => return Err(syntax(self.source, offset, "unexpected character")),
+                    },
                 },
             };
             self.offset += symbol.len();
@@ -399,6 +439,17 @@ impl<'a> Parser<'a> {
         let params = self.list(")", |parser| parser.binding())?;
         self.symbol("->")?;
         let result = self.ty()?;
+        let mut requires = Vec::new();
+        while self.eat(TokenKind::Word("requires", false))? {
+            requires.push(self.pred(1, 0, 1, false)?);
+        }
+        let mut ensures = Vec::new();
+        while self.eat(TokenKind::Word("ensures", false))? {
+            ensures.push(self.pred(1, 0, 1, true)?);
+        }
+        if self.current.kind == TokenKind::Word("requires", false) {
+            return Err(self.error("requires clauses must precede ensures clauses"));
+        }
         self.symbol("{")?;
         let mut lets = Vec::new();
         while self.eat(TokenKind::Word("let", false))? {
@@ -416,6 +467,8 @@ impl<'a> Parser<'a> {
             name,
             params,
             result,
+            requires,
+            ensures,
             lets,
             result_expr,
         })
@@ -549,6 +602,40 @@ impl<'a> Parser<'a> {
                 height: 1,
             });
         }
+        if let Some((ty, value)) = self.int_literal()? {
+            return Ok(Expr {
+                kind: ExprKind::Int { ty, value },
+                height: 1,
+            });
+        }
+        let name = self.qualified()?;
+        if self.eat(TokenKind::Symbol("("))? {
+            self.charge(30)?;
+            if nesting >= MAX_PARSER_NESTING {
+                return Err(limit("parser nesting exceeds 64"));
+            }
+            let args = self.list(")", |parser| parser.expr(1, nesting + 1, descent + 1))?;
+            let height = args.iter().map(|arg| arg.height).max().unwrap_or(0) + 1;
+            check_height(height)?;
+            Ok(Expr {
+                kind: ExprKind::Call {
+                    function: name,
+                    args,
+                },
+                height,
+            })
+        } else if name.module.is_none() {
+            self.charge(12)?;
+            Ok(Expr {
+                kind: ExprKind::Read(name.member),
+                height: 1,
+            })
+        } else {
+            Err(self.error("qualified expression must be a call"))
+        }
+    }
+
+    fn int_literal(&mut self) -> Result<Option<(Option<Primitive>, String)>, Diagnostic> {
         let negative = self.eat(TokenKind::Symbol("-"))?;
         if let TokenKind::Number(number) = self.current.kind {
             let digits = number.bytes().take_while(u8::is_ascii_digit).count();
@@ -577,40 +664,275 @@ impl<'a> Parser<'a> {
             }
             value.push_str(&number[..digits]);
             self.bump()?;
-            return Ok(Expr {
-                kind: ExprKind::Int { ty, value },
-                height: 1,
-            });
+            return Ok(Some((ty, value)));
         }
         if negative {
             return Err(self.error("minus in operand position requires a decimal literal"));
         }
-        let name = self.qualified()?;
-        if self.eat(TokenKind::Symbol("("))? {
-            self.charge(30)?;
-            if nesting >= MAX_PARSER_NESTING {
-                return Err(limit("parser nesting exceeds 64"));
+        Ok(None)
+    }
+
+    fn pred(
+        &mut self,
+        minimum: u8,
+        nesting: usize,
+        descent: usize,
+        allow_result: bool,
+    ) -> Result<PredExpr, Diagnostic> {
+        if nesting > MAX_PARSER_NESTING || descent > MAX_PARSER_NESTING + MAX_EXPRESSION_DEPTH {
+            return Err(limit("parser nesting exceeds 64"));
+        }
+        let mut left = self.pred_atom(nesting, descent, allow_result)?;
+        let mut non_associative = None;
+        while let Some((op, precedence)) = pred_operator(self.current.kind) {
+            if precedence < minimum {
+                break;
             }
-            let args = self.list(")", |parser| parser.expr(1, nesting + 1, descent + 1))?;
-            let height = args.iter().map(|arg| arg.height).max().unwrap_or(0) + 1;
+            if non_associative == Some(precedence) {
+                return Err(self.error("comparison and equality chains require parentheses"));
+            }
+            self.bump()?;
+            let next_min = if op == PredOp::Implies {
+                precedence
+            } else {
+                precedence + 1
+            };
+            let right = self.pred(next_min, nesting, descent + 1, allow_result)?;
+            let (kind, height) = self.lower_pred_op(op, left, right)?;
+            self.charge(35)?;
+            left = PredExpr { kind, height };
+            non_associative = if matches!(
+                op,
+                PredOp::Eq | PredOp::Ne | PredOp::Lt | PredOp::Le | PredOp::Gt | PredOp::Ge
+            ) {
+                Some(precedence)
+            } else {
+                None
+            };
+        }
+        Ok(left)
+    }
+
+    fn lower_pred_op(
+        &mut self,
+        op: PredOp,
+        left: PredExpr,
+        right: PredExpr,
+    ) -> Result<(PredKind, usize), Diagnostic> {
+        let binary_height = left.height.max(right.height) + 1;
+        let wrap_not = |inner_kind, parser: &mut Self| -> Result<(PredKind, usize), Diagnostic> {
+            let height = binary_height + 1;
             check_height(height)?;
-            Ok(Expr {
-                kind: ExprKind::Call {
-                    function: name,
-                    args,
+            parser.charge(20)?;
+            let inner = PredExpr {
+                kind: inner_kind,
+                height: binary_height,
+            };
+            Ok((PredKind::Not(Box::new(inner)), height))
+        };
+        match op {
+            PredOp::Implies => {
+                check_height(binary_height)?;
+                Ok((
+                    PredKind::Implies {
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                    binary_height,
+                ))
+            }
+            PredOp::Ne => wrap_not(
+                PredKind::Binary {
+                    op: Op::Eq,
+                    left: Box::new(left),
+                    right: Box::new(right),
                 },
-                height,
-            })
-        } else if name.module.is_none() {
-            self.charge(12)?;
-            Ok(Expr {
-                kind: ExprKind::Read(name.member),
-                height: 1,
-            })
-        } else {
-            Err(self.error("qualified expression must be a call"))
+                self,
+            ),
+            PredOp::Le => wrap_not(
+                PredKind::Binary {
+                    op: Op::Lt,
+                    left: Box::new(right),
+                    right: Box::new(left),
+                },
+                self,
+            ),
+            PredOp::Gt => {
+                check_height(binary_height)?;
+                Ok((
+                    PredKind::Binary {
+                        op: Op::Lt,
+                        left: Box::new(right),
+                        right: Box::new(left),
+                    },
+                    binary_height,
+                ))
+            }
+            PredOp::Ge => wrap_not(
+                PredKind::Binary {
+                    op: Op::Lt,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+                self,
+            ),
+            PredOp::Or
+            | PredOp::And
+            | PredOp::Eq
+            | PredOp::Lt
+            | PredOp::Add
+            | PredOp::Sub
+            | PredOp::Mul
+            | PredOp::Div => {
+                check_height(binary_height)?;
+                let op = match op {
+                    PredOp::Or => Op::Or,
+                    PredOp::And => Op::And,
+                    PredOp::Eq => Op::Eq,
+                    PredOp::Lt => Op::Lt,
+                    PredOp::Add => Op::Add,
+                    PredOp::Sub => Op::Sub,
+                    PredOp::Mul => Op::Mul,
+                    PredOp::Div => Op::Div,
+                    _ => unreachable!(),
+                };
+                Ok((
+                    PredKind::Binary {
+                        op,
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                    binary_height,
+                ))
+            }
         }
     }
+
+    fn pred_atom(
+        &mut self,
+        nesting: usize,
+        descent: usize,
+        allow_result: bool,
+    ) -> Result<PredExpr, Diagnostic> {
+        if nesting > MAX_PARSER_NESTING || descent > MAX_PARSER_NESTING + MAX_EXPRESSION_DEPTH {
+            return Err(limit("parser nesting exceeds 64"));
+        }
+        if self.eat(TokenKind::Symbol("!"))? {
+            let inner = self.pred_atom(nesting, descent + 1, allow_result)?;
+            let height = inner.height + 1;
+            check_height(height)?;
+            self.charge(15)?;
+            return Ok(PredExpr {
+                kind: PredKind::Not(Box::new(inner)),
+                height,
+            });
+        }
+        if self.eat(TokenKind::Word("widen", false))? {
+            self.charge(25)?;
+            self.symbol("<")?;
+            let ty = self.primitive()?;
+            self.symbol(">")?;
+            self.symbol("(")?;
+            let value = self.pred(1, nesting + 1, descent + 1, allow_result)?;
+            self.symbol(")")?;
+            let height = value.height + 1;
+            check_height(height)?;
+            return Ok(PredExpr {
+                kind: PredKind::Widen {
+                    ty,
+                    value: Box::new(value),
+                },
+                height,
+            });
+        }
+        if self.eat(TokenKind::Symbol("("))? {
+            if self.eat(TokenKind::Symbol(")"))? {
+                self.charge(6)?;
+                return Ok(PredExpr {
+                    kind: PredKind::Unit,
+                    height: 1,
+                });
+            }
+            let pred = self.pred(1, nesting + 1, descent + 1, allow_result)?;
+            self.symbol(")")?;
+            return Ok(pred);
+        }
+        if self.eat(TokenKind::Word("true", false))? {
+            self.charge(13)?;
+            return Ok(PredExpr {
+                kind: PredKind::Bool(true),
+                height: 1,
+            });
+        }
+        if self.eat(TokenKind::Word("false", false))? {
+            self.charge(13)?;
+            return Ok(PredExpr {
+                kind: PredKind::Bool(false),
+                height: 1,
+            });
+        }
+        if let Some((ty, value)) = self.int_literal()? {
+            return Ok(PredExpr {
+                kind: PredKind::Int { ty, value },
+                height: 1,
+            });
+        }
+        if allow_result && self.eat(TokenKind::Word("result", false))? {
+            self.charge(10)?;
+            return Ok(PredExpr {
+                kind: PredKind::Result,
+                height: 1,
+            });
+        }
+        let name = self.name()?;
+        if self.current.kind == TokenKind::Symbol("(") {
+            return Err(self.error("function calls are not allowed in predicates"));
+        }
+        if self.current.kind == TokenKind::Symbol(".") {
+            return Err(self.error("qualified names are not allowed in predicates"));
+        }
+        self.charge(12)?;
+        Ok(PredExpr {
+            kind: PredKind::Param(name),
+            height: 1,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PredOp {
+    Implies,
+    Or,
+    And,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+fn pred_operator(token: TokenKind<'_>) -> Option<(PredOp, u8)> {
+    Some(match token {
+        TokenKind::Symbol("==>") => (PredOp::Implies, 1),
+        TokenKind::Symbol("||") => (PredOp::Or, 2),
+        TokenKind::Symbol("&&") => (PredOp::And, 3),
+        TokenKind::Symbol("==") => (PredOp::Eq, 4),
+        TokenKind::Symbol("!=") => (PredOp::Ne, 4),
+        TokenKind::Symbol("<") => (PredOp::Lt, 5),
+        TokenKind::Symbol("<=") => (PredOp::Le, 5),
+        TokenKind::Symbol(">") => (PredOp::Gt, 5),
+        TokenKind::Symbol(">=") => (PredOp::Ge, 5),
+        TokenKind::Symbol("+") => (PredOp::Add, 6),
+        TokenKind::Symbol("-") => (PredOp::Sub, 6),
+        TokenKind::Symbol("*") => (PredOp::Mul, 7),
+        TokenKind::Symbol("/") => (PredOp::Div, 7),
+        _ => return None,
+    })
 }
 
 fn check_height(height: usize) -> Result<(), Diagnostic> {

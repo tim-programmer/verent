@@ -3,7 +3,8 @@ use super::{
     parser,
 };
 use crate::{
-    Binding, Diagnostic, Expr, Function, Module, Op, Primitive, Program, Stmt, TypeDef, TypeRef,
+    Binding, Diagnostic, Expr, Function, Module, Op, Pred, Primitive, Program, Stmt, TypeDef,
+    TypeRef,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -172,6 +173,8 @@ pub(super) fn resolve(
                 params: Vec::new(),
                 result,
                 body: Vec::new(),
+                requires: Vec::new(),
+                ensures: Vec::new(),
             };
             let mut params = Vec::new();
             for raw_binding in &raw.params {
@@ -197,12 +200,22 @@ pub(super) fn resolve(
         .zip(&mut program.functions)
     {
         let signature = &context.signatures[&function.id];
-        let mut locals: BTreeMap<_, _> = function
+        let param_map: Locals = function
             .params
             .iter()
             .zip(&signature.params)
             .map(|(binding, ty)| (binding.name.clone(), (binding.id.clone(), *ty)))
             .collect();
+        for pred in raw.requires {
+            let resolved = resolve_pred(&param_map, None, pred)?.finish(Some(Primitive::Bool))?;
+            function.requires.push(resolved);
+        }
+        for pred in raw.ensures {
+            let resolved = resolve_pred(&param_map, Some(signature.result), pred)?
+                .finish(Some(Primitive::Bool))?;
+            function.ensures.push(resolved);
+        }
+        let mut locals = param_map;
         for (raw_binding, value) in raw.lets {
             let (binding, ty) = context.binding(&identities, function, Kind::Let, &raw_binding)?;
             let value = context
@@ -218,11 +231,13 @@ pub(super) fn resolve(
         function.body.push(Stmt::Return(value));
         function.schema = function.expected_schema();
     }
-    if program.types.iter().any(|ty| ty.schema == 2)
-        || program.functions.iter().any(|f| f.schema == 2)
-    {
-        program.schema = 2;
-    }
+    program.schema = program
+        .types
+        .iter()
+        .map(|ty| ty.schema)
+        .chain(program.functions.iter().map(|f| f.schema))
+        .max()
+        .unwrap_or(1);
     Ok(program)
 }
 
@@ -365,6 +380,142 @@ impl Context {
                     },
                     ty,
                 )
+            }
+        })
+    }
+}
+
+fn resolve_pred(
+    params: &Locals,
+    result_ty: Option<Primitive>,
+    raw: parser::PredExpr,
+) -> Result<InferredPred, Diagnostic> {
+    let known = |pred, ty| InferredPred {
+        known: Some(ty),
+        kind: InferredPredKind::Known(pred),
+    };
+    Ok(match raw.kind {
+        parser::PredKind::Param(name) => {
+            let (id, ty) = params
+                .get(&name)
+                .ok_or_else(|| error("out_of_scope", format!("unknown parameter {name}")))?;
+            known(Pred::Param(id.clone()), *ty)
+        }
+        parser::PredKind::Result => {
+            let ty = result_ty.ok_or_else(|| {
+                error(
+                    "out_of_scope",
+                    "result is only allowed inside ensures clauses",
+                )
+            })?;
+            known(Pred::Result, ty)
+        }
+        parser::PredKind::Int { ty, value } => InferredPred {
+            known: ty,
+            kind: InferredPredKind::Integer(value),
+        },
+        parser::PredKind::Bool(value) => known(Pred::Bool(value), Primitive::Bool),
+        parser::PredKind::Unit => known(Pred::Unit, Primitive::Unit),
+        parser::PredKind::Not(inner) => {
+            let inner = resolve_pred(params, result_ty, *inner)?;
+            InferredPred {
+                known: Some(Primitive::Bool),
+                kind: InferredPredKind::Not(Box::new(inner)),
+            }
+        }
+        parser::PredKind::Implies { left, right } => {
+            let left = resolve_pred(params, result_ty, *left)?;
+            let right = resolve_pred(params, result_ty, *right)?;
+            InferredPred {
+                known: Some(Primitive::Bool),
+                kind: InferredPredKind::Implies {
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+            }
+        }
+        parser::PredKind::Binary { op, left, right } => {
+            let left = resolve_pred(params, result_ty, *left)?;
+            let right = resolve_pred(params, result_ty, *right)?;
+            let operands = merge(left.known, right.known)?;
+            let ty = match op {
+                Op::Add | Op::Sub | Op::Mul | Op::Div => operands,
+                Op::Eq | Op::Lt | Op::And | Op::Or => Some(Primitive::Bool),
+            };
+            InferredPred {
+                known: ty,
+                kind: InferredPredKind::Binary {
+                    op,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+            }
+        }
+        parser::PredKind::Widen { ty, value } => {
+            let value = Box::new(resolve_pred(params, result_ty, *value)?.finish(None)?);
+            known(Pred::Widen { ty, value }, ty)
+        }
+    })
+}
+
+struct InferredPred {
+    known: Option<Primitive>,
+    kind: InferredPredKind,
+}
+
+enum InferredPredKind {
+    Known(Pred),
+    Integer(String),
+    Not(Box<InferredPred>),
+    Implies {
+        left: Box<InferredPred>,
+        right: Box<InferredPred>,
+    },
+    Binary {
+        op: Op,
+        left: Box<InferredPred>,
+        right: Box<InferredPred>,
+    },
+}
+
+impl InferredPred {
+    fn finish(self, expected: Option<Primitive>) -> Result<Pred, Diagnostic> {
+        let ty = merge(self.known, expected)?;
+        Ok(match self.kind {
+            InferredPredKind::Known(pred) => pred,
+            InferredPredKind::Integer(value) => {
+                let ty = ty.ok_or_else(|| {
+                    error(
+                        "invalid_literal",
+                        "unsuffixed integer literal has no unambiguous type",
+                    )
+                })?;
+                if !ty.is_integer() {
+                    return Err(error(
+                        "type_mismatch",
+                        "integer literal requires an integer type",
+                    ));
+                }
+                Pred::Int { ty, value }
+            }
+            InferredPredKind::Not(inner) => {
+                Pred::Not(Box::new(inner.finish(Some(Primitive::Bool))?))
+            }
+            InferredPredKind::Implies { left, right } => Pred::Implies {
+                left: Box::new(left.finish(Some(Primitive::Bool))?),
+                right: Box::new(right.finish(Some(Primitive::Bool))?),
+            },
+            InferredPredKind::Binary { op, left, right } => {
+                let operands = match op {
+                    Op::Add | Op::Sub | Op::Mul | Op::Div => ty,
+                    Op::And | Op::Or => Some(Primitive::Bool),
+                    Op::Eq | Op::Lt => merge(left.known, right.known)?,
+                };
+                Pred::Binary {
+                    op,
+                    left: Box::new(left.finish(operands)?),
+                    right: Box::new(right.finish(operands)?),
+                }
             }
         })
     }

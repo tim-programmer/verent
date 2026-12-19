@@ -194,6 +194,8 @@ fn binary_call_dag(levels: usize) -> Snapshot {
             ty: Primitive::U8,
             value: "0".into(),
         })],
+        requires: Vec::new(),
+        ensures: Vec::new(),
     });
     for level in 1..=levels {
         let prev = format!("f_{}", level - 1);
@@ -215,6 +217,8 @@ fn binary_call_dag(levels: usize) -> Snapshot {
                     args: vec![],
                 }),
             })],
+            requires: Vec::new(),
+            ensures: Vec::new(),
         });
     }
     Snapshot::accept(Program {
@@ -253,6 +257,8 @@ fn linear_call_chain(depth: usize) -> Snapshot {
             params: vec![],
             result: TypeRef::Primitive(Primitive::U8),
             body,
+            requires: Vec::new(),
+            ensures: Vec::new(),
         });
     }
     Snapshot::accept(Program {

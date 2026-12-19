@@ -6,10 +6,17 @@
 mod check;
 mod evaluator;
 mod model;
+mod smt;
 mod snapshot;
 mod text;
+mod verify;
 
 pub use evaluator::{execute, Execution, Fault, Value, MAX_ACTIVE_CALLS, MAX_STEPS};
 pub use model::*;
+pub use smt::emit_smt2;
 pub use snapshot::{Snapshot, MAX_EXPRESSION_DEPTH, MAX_JSON_BYTES};
 pub use text::{export_source, import_source, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES};
+pub use verify::{
+    check_evidence, replay_counterexample, verify_function, Counterexample, Evidence,
+    ObligationKind, SolverOption, Status, VerifyOptions, VerifyReport,
+};

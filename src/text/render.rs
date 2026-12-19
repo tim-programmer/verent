@@ -1,5 +1,5 @@
 use super::{display_name, primitive_name};
-use crate::{Expr, Op, Snapshot, Stmt, TypeRef};
+use crate::{Expr, Op, Pred, Snapshot, Stmt, TypeRef};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -47,16 +47,7 @@ impl<'a> Renderer<'a> {
                     out.push('(');
                 }
                 self.expr(out, current, locals, left, true);
-                out.push_str(match op {
-                    Op::Add => " + ",
-                    Op::Sub => " - ",
-                    Op::Mul => " * ",
-                    Op::Div => " / ",
-                    Op::Eq => " == ",
-                    Op::Lt => " < ",
-                    Op::And => " && ",
-                    Op::Or => " || ",
-                });
+                out.push_str(op_symbol(*op));
                 self.expr(out, current, locals, right, true);
                 if parenthesize_binary {
                     out.push(')');
@@ -97,6 +88,75 @@ impl<'a> Renderer<'a> {
                 out.push(')');
             }
         }
+    }
+
+    fn pred(
+        out: &mut String,
+        params: &BTreeMap<&str, &str>,
+        pred: &Pred,
+        allow_result: bool,
+        parenthesize_compound: bool,
+    ) {
+        match pred {
+            Pred::Param(id) => {
+                let name = params[id.as_str()];
+                if allow_result && name == "result" {
+                    out.push_str("`result`");
+                } else {
+                    display_name(out, name);
+                }
+            }
+            Pred::Result => out.push_str("result"),
+            Pred::Int { ty, value } => {
+                write!(out, "{value}{}", primitive_name(*ty)).expect("string writes cannot fail")
+            }
+            Pred::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+            Pred::Unit => out.push_str("()"),
+            Pred::Not(inner) => {
+                out.push('!');
+                Self::pred(out, params, inner, allow_result, true);
+            }
+            Pred::Implies { left, right } => {
+                if parenthesize_compound {
+                    out.push('(');
+                }
+                Self::pred(out, params, left, allow_result, true);
+                out.push_str(" ==> ");
+                Self::pred(out, params, right, allow_result, true);
+                if parenthesize_compound {
+                    out.push(')');
+                }
+            }
+            Pred::Binary { op, left, right } => {
+                if parenthesize_compound {
+                    out.push('(');
+                }
+                Self::pred(out, params, left, allow_result, true);
+                out.push_str(op_symbol(*op));
+                Self::pred(out, params, right, allow_result, true);
+                if parenthesize_compound {
+                    out.push(')');
+                }
+            }
+            Pred::Widen { ty, value } => {
+                write!(out, "widen<{}>(", primitive_name(*ty)).expect("string writes cannot fail");
+                Self::pred(out, params, value, allow_result, false);
+                out.push(')');
+            }
+        }
+    }
+}
+
+fn op_symbol(op: Op) -> &'static str {
+    match op {
+        Op::Add => " + ",
+        Op::Sub => " - ",
+        Op::Mul => " * ",
+        Op::Div => " / ",
+        Op::Eq => " == ",
+        Op::Lt => " < ",
+        Op::And => " && ",
+        Op::Or => " || ",
     }
 }
 
@@ -173,7 +233,22 @@ pub(super) fn render(snapshot: &Snapshot) -> String {
             }
             out.push_str(") -> ");
             renderer.ty(&mut out, &module.id, &function.result);
-            out.push_str(" {\n");
+            if function.requires.is_empty() && function.ensures.is_empty() {
+                out.push_str(" {\n");
+            } else {
+                out.push('\n');
+                for pred in &function.requires {
+                    out.push_str("    requires ");
+                    Renderer::pred(&mut out, &locals, pred, false, false);
+                    out.push('\n');
+                }
+                for pred in &function.ensures {
+                    out.push_str("    ensures ");
+                    Renderer::pred(&mut out, &locals, pred, true, false);
+                    out.push('\n');
+                }
+                out.push_str("{\n");
+            }
             for stmt in &function.body {
                 match stmt {
                     Stmt::Let { binding, value } => {

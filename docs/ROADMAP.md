@@ -20,7 +20,7 @@ The historical [§10 plan](AI_NATIVE_LANGUAGE_SPEC_v0.1.md#10-milestone-plan) de
 
 ## M4 · Contracts and verifier
 
-**Planned.** Depends on M2 and M3. Deliver safety obligations, requires/ensures, a solver adapter, structured statuses and counterexample replay. Require a correct ADC proof or explicit UNKNOWN, a concrete endpoint failure for the constant-zero body and passing vacuity and stale-evidence tests.
+**Accepted 2026-12-19.** Depends on M2 and M3. Deliver safety obligations, requires/ensures, a solver adapter, structured statuses and counterexample replay. Require a correct ADC proof or explicit UNKNOWN, a concrete endpoint failure for the constant-zero body and passing vacuity and stale-evidence tests. [M4 evidence](STATUS.md#7-m4-evidence) records schema-3 round trips, `adc_verified.vrn` proof (`verent-exact:1`), constant-zero counterexample replay, vacuity/staleness checks, mock SMT-LIB 2 adapter tests and all 169 tests passing in both debug and release.
 
 ## M5 · Semantic agent interface
 

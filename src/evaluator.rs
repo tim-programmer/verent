@@ -1,6 +1,6 @@
 //! Bounded exploratory execution of validated scalar programs.
 use crate::{Binding, Expr, Function, Op, Primitive, Snapshot, Stmt, TypeDef, TypeRef};
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -8,12 +8,15 @@ pub const MAX_STEPS: u64 = 1_000_000;
 pub const MAX_ACTIVE_CALLS: usize = 1_024;
 const DEADLINE: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Value {
     Int {
         ty: Primitive,
-        #[serde(serialize_with = "serialize_decimal")]
+        #[serde(
+            serialize_with = "serialize_decimal",
+            deserialize_with = "deserialize_decimal"
+        )]
         value: i128,
     },
     Bool(bool),
@@ -22,6 +25,11 @@ pub enum Value {
 
 fn serialize_decimal<S: Serializer>(value: &i128, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&value.to_string())
+}
+
+fn deserialize_decimal<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i128, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    text.parse::<i128>().map_err(serde::de::Error::custom)
 }
 
 impl Value {
@@ -427,7 +435,7 @@ impl<'a> Evaluator<'a> {
     }
 }
 
-fn fits(ty: Primitive, value: i128) -> bool {
+pub(crate) fn fits(ty: Primitive, value: i128) -> bool {
     ty.integer_bounds()
         .is_some_and(|(min, max)| (min..=max).contains(&value))
 }

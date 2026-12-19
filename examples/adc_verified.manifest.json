@@ -1,0 +1,1 @@
+{"schema":1,"entries":[{"kind":"module","owner":"","name":"metrology","id":"mod_metrology"},{"kind":"type","owner":"mod_metrology","name":"Adc12","id":"type_adc12"},{"kind":"function","owner":"mod_metrology","name":"adc_to_mv","id":"fn_adc_to_mv"},{"kind":"param","owner":"fn_adc_to_mv","name":"sample","id":"arg_sample"}]}

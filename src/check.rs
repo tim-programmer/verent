@@ -39,16 +39,13 @@ pub(crate) fn validate(program: &Program) -> Result<Indexes, Diagnostic> {
         edges: BTreeSet::new(),
         names: BTreeMap::new(),
     };
-    let schema = if program.types.iter().any(|ty| ty.bounds.is_some())
-        || program
-            .functions
-            .iter()
-            .any(|function| function.expected_schema() == 2)
-    {
-        2
-    } else {
-        1
-    };
+    let schema = program
+        .types
+        .iter()
+        .map(|ty| if ty.bounds.is_some() { 2 } else { 1 })
+        .chain(program.functions.iter().map(Function::expected_schema))
+        .max()
+        .unwrap_or(1);
     check_schema(program.schema, schema, "/schema", None)?;
     checker.register_entities()?;
     checker.check_imports()?;
@@ -365,6 +362,7 @@ impl<'a> Checker<'a> {
             let result = signature.result;
             let mut locals = BTreeMap::new();
             let mut local_names = BTreeSet::new();
+            let mut param_types = BTreeMap::new();
             for (p, (param, ty)) in function
                 .params
                 .iter()
@@ -379,6 +377,7 @@ impl<'a> Checker<'a> {
                     &format!("{path}/params/{p}"),
                     &function.id,
                 )?;
+                param_types.insert(param.id.as_str(), *ty);
             }
             for (s, stmt) in function.body.iter().enumerate() {
                 let stmt_path = format!("{path}/body/{s}");
@@ -415,6 +414,17 @@ impl<'a> Checker<'a> {
                         require_same(result, actual, &return_path, &function.id)?;
                     }
                 }
+            }
+            for (r, pred) in function.requires.iter().enumerate() {
+                let pred_path = format!("{path}/requires/{r}");
+                let actual = self.check_pred(pred, function, &param_types, None, &pred_path)?;
+                require_same(Primitive::Bool, actual, &pred_path, &function.id)?;
+            }
+            for (e, pred) in function.ensures.iter().enumerate() {
+                let pred_path = format!("{path}/ensures/{e}");
+                let actual =
+                    self.check_pred(pred, function, &param_types, Some(result), &pred_path)?;
+                require_same(Primitive::Bool, actual, &pred_path, &function.id)?;
             }
         }
         Ok(())
@@ -462,22 +472,7 @@ impl<'a> Checker<'a> {
                     self.check_expr(left, function, locals, &format!("{path}/binary/left"))?;
                 let right_ty =
                     self.check_expr(right, function, locals, &format!("{path}/binary/right"))?;
-                require_same(left_ty, right_ty, path, &function.id)?;
-                let ty = match op {
-                    Op::Add | Op::Sub | Op::Mul | Op::Div if left_ty.is_integer() => left_ty,
-                    Op::Lt if left_ty.is_integer() => Primitive::Bool,
-                    Op::Eq => Primitive::Bool,
-                    Op::And | Op::Or if left_ty == Primitive::Bool => Primitive::Bool,
-                    _ => {
-                        return Err(Diagnostic::new(
-                            "type_mismatch",
-                            &format!("{path}/binary/op"),
-                            format!("operator {op:?} is not defined on {left_ty:?}"),
-                            Some(&function.id),
-                        ))
-                    }
-                };
-                Ok(ty)
+                check_binary_types(*op, left_ty, right_ty, path, &function.id)
             }
             Expr::Call {
                 function: target_id,
@@ -542,25 +537,93 @@ impl<'a> Checker<'a> {
                 let variant = if widen { "widen" } else { "convert" };
                 let value_path = format!("{path}/{variant}/value");
                 let source = self.check_expr(value, function, locals, &value_path)?;
-                let (Some((source_min, source_max)), Some((target_min, target_max))) =
-                    (source.integer_bounds(), ty.integer_bounds())
-                else {
-                    return Err(Diagnostic::new(
-                        "type_mismatch",
-                        path,
-                        "integer conversions require integer source and target",
+                check_conversion(widen, source, *ty, path, &function.id)
+            }
+        }
+    }
+
+    fn check_pred(
+        &mut self,
+        pred: &Pred,
+        function: &Function,
+        params: &BTreeMap<&str, Primitive>,
+        result: Option<Primitive>,
+        path: &str,
+    ) -> Result<Primitive, Diagnostic> {
+        match pred {
+            Pred::Param(id) => {
+                let param_path = format!("{path}/param");
+                if !matches!(self.entity(id, &param_path, &function.id)?, Entity::Binding) {
+                    return Err(wrong_kind(id, "binding", &param_path, &function.id));
+                }
+                let ty = params.get(id.as_str()).ok_or_else(|| {
+                    Diagnostic::new(
+                        "out_of_scope",
+                        &param_path,
+                        format!("binding {id} is not a parameter of this function"),
                         Some(&function.id),
-                    ));
-                };
-                if widen && (source_min < target_min || source_max > target_max) {
+                    )
+                })?;
+                self.edge(&function.id, id, EdgeKind::Read);
+                Ok(*ty)
+            }
+            Pred::Result => result.ok_or_else(|| {
+                Diagnostic::new(
+                    "out_of_scope",
+                    &format!("{path}/result"),
+                    "result is only allowed inside ensures clauses",
+                    Some(&function.id),
+                )
+            }),
+            Pred::Int { ty, value } => {
+                if !valid_literal(*ty, value) {
                     return Err(Diagnostic::new(
-                        "type_mismatch",
-                        path,
-                        "widen target must contain the entire source primitive domain",
+                        "invalid_literal",
+                        &format!("{path}/int"),
+                        "integer literal must be canonical and representable by its integer primitive",
                         Some(&function.id),
                     ));
                 }
                 Ok(*ty)
+            }
+            Pred::Bool(_) => Ok(Primitive::Bool),
+            Pred::Unit => Ok(Primitive::Unit),
+            Pred::Not(inner) => {
+                let inner_path = format!("{path}/not");
+                let ty = self.check_pred(inner, function, params, result, &inner_path)?;
+                require_same(Primitive::Bool, ty, &inner_path, &function.id)?;
+                Ok(Primitive::Bool)
+            }
+            Pred::Implies { left, right } => {
+                let left_path = format!("{path}/implies/left");
+                let left_ty = self.check_pred(left, function, params, result, &left_path)?;
+                require_same(Primitive::Bool, left_ty, &left_path, &function.id)?;
+                let right_path = format!("{path}/implies/right");
+                let right_ty = self.check_pred(right, function, params, result, &right_path)?;
+                require_same(Primitive::Bool, right_ty, &right_path, &function.id)?;
+                Ok(Primitive::Bool)
+            }
+            Pred::Binary { op, left, right } => {
+                let left_ty = self.check_pred(
+                    left,
+                    function,
+                    params,
+                    result,
+                    &format!("{path}/binary/left"),
+                )?;
+                let right_ty = self.check_pred(
+                    right,
+                    function,
+                    params,
+                    result,
+                    &format!("{path}/binary/right"),
+                )?;
+                check_binary_types(*op, left_ty, right_ty, path, &function.id)
+            }
+            Pred::Widen { ty, value } => {
+                let value_path = format!("{path}/widen/value");
+                let source = self.check_pred(value, function, params, result, &value_path)?;
+                check_conversion(true, source, *ty, path, &function.id)
             }
         }
     }
@@ -663,6 +726,56 @@ fn add_local<'a>(
     Ok(())
 }
 
+fn check_binary_types(
+    op: Op,
+    left_ty: Primitive,
+    right_ty: Primitive,
+    path: &str,
+    owner: &str,
+) -> Result<Primitive, Diagnostic> {
+    require_same(left_ty, right_ty, path, owner)?;
+    match op {
+        Op::Add | Op::Sub | Op::Mul | Op::Div if left_ty.is_integer() => Ok(left_ty),
+        Op::Lt if left_ty.is_integer() => Ok(Primitive::Bool),
+        Op::Eq => Ok(Primitive::Bool),
+        Op::And | Op::Or if left_ty == Primitive::Bool => Ok(Primitive::Bool),
+        _ => Err(Diagnostic::new(
+            "type_mismatch",
+            &format!("{path}/binary/op"),
+            format!("operator {op:?} is not defined on {left_ty:?}"),
+            Some(owner),
+        )),
+    }
+}
+
+fn check_conversion(
+    widen: bool,
+    source: Primitive,
+    target: Primitive,
+    path: &str,
+    owner: &str,
+) -> Result<Primitive, Diagnostic> {
+    let (Some((source_min, source_max)), Some((target_min, target_max))) =
+        (source.integer_bounds(), target.integer_bounds())
+    else {
+        return Err(Diagnostic::new(
+            "type_mismatch",
+            path,
+            "integer conversions require integer source and target",
+            Some(owner),
+        ));
+    };
+    if widen && (source_min < target_min || source_max > target_max) {
+        return Err(Diagnostic::new(
+            "type_mismatch",
+            path,
+            "widen target must contain the entire source primitive domain",
+            Some(owner),
+        ));
+    }
+    Ok(target)
+}
+
 fn require_same(
     expected: Primitive,
     actual: Primitive,
@@ -743,6 +856,8 @@ mod tests {
                 ty: Primitive::U32,
                 value: "0".into(),
             })],
+            requires: vec![],
+            ensures: vec![],
         };
         let z = Function {
             schema: 1,
@@ -756,6 +871,8 @@ mod tests {
                 left: Box::new(call("z")),
                 right: Box::new(call("a")),
             })],
+            requires: vec![],
+            ensures: vec![],
         };
         let program = Program {
             schema: 1,
@@ -771,5 +888,89 @@ mod tests {
         let diagnostic = Snapshot::accept(program).unwrap_err();
         assert_eq!(diagnostic.code, "recursion");
         assert_eq!(diagnostic.entity, None);
+    }
+
+    #[test]
+    fn predicate_validation_rules() {
+        let base_fn = || Function {
+            schema: 3,
+            id: "f".into(),
+            module: "m".into(),
+            name: "f".into(),
+            params: vec![Binding {
+                id: "p".into(),
+                name: "p".into(),
+                ty: TypeRef::Primitive(Primitive::U16),
+            }],
+            result: TypeRef::Primitive(Primitive::U32),
+            body: vec![
+                Stmt::Let {
+                    binding: Binding {
+                        id: "loc".into(),
+                        name: "loc".into(),
+                        ty: TypeRef::Primitive(Primitive::U32),
+                    },
+                    value: Expr::Int {
+                        ty: Primitive::U32,
+                        value: "1".into(),
+                    },
+                },
+                Stmt::Return(Expr::Read("loc".into())),
+            ],
+            requires: vec![],
+            ensures: vec![],
+        };
+        let wrap = |f: Function| Program {
+            schema: 3,
+            modules: vec![Module {
+                schema: 1,
+                id: "m".into(),
+                name: "m".into(),
+                imports: vec![],
+            }],
+            types: vec![],
+            functions: vec![f],
+        };
+
+        // Result not allowed in requires
+        let mut f = base_fn();
+        f.requires.push(Pred::Binary {
+            op: Op::Eq,
+            left: Box::new(Pred::Result),
+            right: Box::new(Pred::Int {
+                ty: Primitive::U32,
+                value: "1".into(),
+            }),
+        });
+        assert_eq!(Snapshot::accept(wrap(f)).unwrap_err().code, "out_of_scope");
+
+        // Let local not allowed in requires/ensures
+        let mut f = base_fn();
+        f.ensures.push(Pred::Binary {
+            op: Op::Eq,
+            left: Box::new(Pred::Param("loc".into())),
+            right: Box::new(Pred::Result),
+        });
+        assert_eq!(Snapshot::accept(wrap(f)).unwrap_err().code, "out_of_scope");
+
+        // Non-bool top-level predicate rejected
+        let mut f = base_fn();
+        f.requires.push(Pred::Param("p".into()));
+        assert_eq!(Snapshot::accept(wrap(f)).unwrap_err().code, "type_mismatch");
+
+        // Narrowing widen in predicate rejected
+        let mut f = base_fn();
+        f.ensures.push(Pred::Binary {
+            op: Op::Eq,
+            left: Box::new(Pred::Widen {
+                ty: Primitive::U8,
+                value: Box::new(Pred::Param("p".into())),
+            }),
+            right: Box::new(Pred::Int {
+                ty: Primitive::U8,
+                value: "0".into(),
+            }),
+        });
+        assert_eq!(Snapshot::accept(wrap(f)).unwrap_err().code, "type_mismatch");
     }
 }

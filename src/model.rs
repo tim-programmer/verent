@@ -50,11 +50,17 @@ pub struct Function {
     pub params: Vec<Binding>,
     pub result: TypeRef,
     pub body: Vec<Stmt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<Pred>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ensures: Vec<Pred>,
 }
 
 impl Function {
     pub(crate) fn expected_schema(&self) -> u32 {
-        if self.body.iter().any(|stmt| match stmt {
+        if !self.requires.is_empty() || !self.ensures.is_empty() {
+            3
+        } else if self.body.iter().any(|stmt| match stmt {
             Stmt::Let { value, .. } | Stmt::Return(value) => value.requires_schema_2(),
         }) {
             2
@@ -62,6 +68,33 @@ impl Function {
             1
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Pred {
+    Param(String),
+    Result,
+    Int {
+        ty: Primitive,
+        value: String,
+    },
+    Bool(bool),
+    Unit,
+    Not(Box<Pred>),
+    Implies {
+        left: Box<Pred>,
+        right: Box<Pred>,
+    },
+    Binary {
+        op: Op,
+        left: Box<Pred>,
+        right: Box<Pred>,
+    },
+    Widen {
+        ty: Primitive,
+        value: Box<Pred>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

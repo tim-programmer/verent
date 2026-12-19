@@ -82,6 +82,8 @@ fn reserved(name: &str) -> bool {
                 | "where"
                 | "widen"
                 | "convert"
+                | "requires"
+                | "ensures"
         )
 }
 
@@ -209,5 +211,74 @@ mod tests {
         };
         binding.name = "q".into();
         assert_eq!(renamed.program(), &expected);
+    }
+
+    #[test]
+    fn contracts_syntax_precedence_escaping_and_round_trip() {
+        let src = "module metrology;
+type Adc12 = u16 where 0 <= value <= 4095;
+fn adc_to_mv(sample: Adc12) -> u32
+    requires sample >= 0 && sample <= 4095
+    ensures result <= 3300
+    ensures sample == 0 ==> result == 0
+    ensures !(sample != 4095) ==> result == 3300
+{
+    return (widen<u32>(sample) * 3300u32) / 4095u32;
+}";
+        let snap = import_source(src, None).unwrap();
+        assert_eq!(snap.program().schema, 3);
+        let (exported, manifest) = export_source(&snap).unwrap();
+        let reimported = import_source(&exported, Some(&manifest)).unwrap();
+        assert_eq!(snap.canonical_json(), reimported.canonical_json());
+        let (exported2, _) = export_source(&reimported).unwrap();
+        assert_eq!(exported, exported2);
+
+        // Implication is right-associative
+        let imp = import_source(
+            "module m; fn f(a: bool, b: bool, c: bool) -> bool
+                requires a ==> b ==> c
+            { return a; }",
+            None,
+        )
+        .unwrap();
+        let crate::Pred::Implies { left, right } = &imp.program().functions[0].requires[0] else {
+            panic!("expected implies");
+        };
+        assert!(matches!(left.as_ref(), crate::Pred::Param(_)));
+        assert!(matches!(right.as_ref(), crate::Pred::Implies { .. }));
+
+        // `requires` and `ensures` must be backtick-escaped when used as identifiers;
+        // `result` is contextual in `ensures` and can be used as a param in `requires`.
+        assert!(import_source("module requires; fn f() -> unit { return (); }", None).is_err());
+        assert!(import_source("module ensures; fn f() -> unit { return (); }", None).is_err());
+        let escaped = import_source(
+            "module `requires`;
+fn `ensures`(result: u8, `requires`: u8) -> u8
+    requires result > 0 && `requires` == 1
+    ensures result == `result`
+{
+    return result;
+}",
+            None,
+        )
+        .unwrap();
+        let (exp, man) = export_source(&escaped).unwrap();
+        assert!(exp.contains("ensures result == `result`"));
+        let re = import_source(&exp, Some(&man)).unwrap();
+        assert_eq!(escaped.canonical_json(), re.canonical_json());
+
+        // `requires` after `ensures` is rejected
+        assert!(import_source(
+            "module m; fn f(x: u8) -> u8 ensures result == x requires x > 0 { return x; }",
+            None
+        )
+        .is_err());
+
+        // Chained comparisons in predicates require parens
+        assert!(import_source(
+            "module m; fn f(x: u8) -> u8 requires 0 <= x <= 10 { return x; }",
+            None
+        )
+        .is_err());
     }
 }

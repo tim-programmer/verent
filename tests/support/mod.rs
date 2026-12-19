@@ -79,6 +79,8 @@ pub fn function(
         params,
         result,
         body,
+        requires: Vec::new(),
+        ensures: Vec::new(),
     }
 }
 

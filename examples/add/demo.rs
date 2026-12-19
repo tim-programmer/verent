@@ -35,6 +35,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             left: Box::new(Expr::Read("arg_a".into())),
             right: Box::new(Expr::Read("arg_b".into())),
         })],
+        requires: Vec::new(),
+        ensures: Vec::new(),
     };
 
     let original = Snapshot::accept(Program {
