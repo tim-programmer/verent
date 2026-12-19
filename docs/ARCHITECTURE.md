@@ -143,7 +143,11 @@ The interpreter charges before each function, statement and expression. In the A
 - `preview` returns a `SemanticDiff` (wrapping `analyze_impact` plus `requires_approval`, `protected_changes` and `policy_weakened`). `validate` / `validate_with_policy` rebuild the candidate, freshly verify every changed and transitively impacted function, check prior base evidence via `check_evidence`, run regression tests, replay recorded counterexamples, enforce strict policy and separate non-self owner approval, and bind the resulting `ValidationRecord` to exact base/candidate/policy hashes.
 - `commit` rechecks open status, base head, validation ID, recomputed candidate hash, policy match (or approved weakening) and empty blockers before updating the repository. `abort` marks the transaction aborted and leaves repository state unchanged. [examples/adc_slice/demo.rs](../examples/adc_slice/demo.rs) (`verent demo adc-slice`) runs the complete 10-step §10.1 vertical slice end to end.
 
-## 9. Trust and future extension
+## 9. Controlled experiment harness
+
+[src/bench.rs](../src/bench.rs) runs reproducible paired comparisons (`Arm::Text` vs `Arm::Semantic`) across the 10 frozen variants in [benchmarks/m7_variants.json](../benchmarks/m7_variants.json) against separated hidden oracles in [benchmarks/oracles/m7_oracles.json](../benchmarks/oracles/m7_oracles.json). It invokes the real Verent engine (`export_source`, `import_source`, `handle_api_json`, `apply_edits`, `analyze_impact`, `verify_function`, `execute`, `check_evidence`, `replay_counterexample`) and records `AttemptRecord` JSONL logs (`reports/m7_raw.jsonl`), R-7 order statistics over **all** attempts including failures, and Markdown reports (`reports/m7_report.md`). External live-LLM JSONL logs plug into the same scoring path via `verent bench summarize`.
+
+## 10. Trust and future extension
 
 The validation boundary trusts Rust, the locked serialization and digest libraries, local validation logic and available host resources. Wire input is untrusted. Computed indexes and fingerprints never come from a document. The library gives no tamper authentication, persistent ID registry, concurrency control, remote isolation or storage durability. All author-supplied IDs require checking in each candidate. Programs can only select the interpreter’s scalar operations. They cannot issue host commands or access files, devices or network resources. The CLI reads the requested files before evaluation.
 

@@ -8,9 +8,10 @@ mod verify_cli;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use verent::{
-    apply_edits, execute, export_source, handle_api_json, import_source, parse_operations_json,
+    apply_edits, execute, export_source, format_markdown_report, handle_api_json, import_source,
+    parse_operations_json, read_jsonl, run_pilot_benchmark, summarize_attempts, write_jsonl,
     Diagnostic, Fault, Snapshot, MAX_JSON_BYTES, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES,
 };
 
@@ -49,6 +50,8 @@ fn help() {
     println!("  verent check-evidence SNAPSHOT.json EVIDENCE_OR_REPORT.json");
     println!("  verent api SNAPSHOT.json REQUEST.json");
     println!("  verent apply SNAPSHOT.json OPERATIONS.json");
+    println!("  verent bench run [--pairs N] [--out-jsonl PATH] [--out-report PATH]");
+    println!("  verent bench summarize RUNS.jsonl [--out-report PATH]");
     println!("  verent --version");
     println!("  verent --help");
 }
@@ -239,6 +242,131 @@ fn apply_cmd(snapshot_path: &Path, ops_path: &Path) -> Result<(), Diagnostic> {
         .map_err(|err| diagnostic("io", "/stdout", err.to_string()))
 }
 
+fn ensure_parent(path: &Path) -> Result<(), Diagnostic> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|err| diagnostic("io", path, err.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+fn bench_run_cmd(args: &[OsString]) -> Result<(), Diagnostic> {
+    let mut pairs: usize = 3;
+    let mut out_jsonl: Option<PathBuf> = None;
+    let mut out_report: Option<PathBuf> = None;
+    let mut seen_pairs = false;
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i]
+            .to_str()
+            .ok_or_else(|| diagnostic("decode", "/bench", "argument is not UTF-8"))?;
+        match flag {
+            "--pairs" => {
+                if seen_pairs {
+                    return Err(diagnostic(
+                        "usage",
+                        "/bench/pairs",
+                        "duplicate --pairs flag",
+                    ));
+                }
+                let val = args.get(i + 1).and_then(|v| v.to_str()).ok_or_else(|| {
+                    diagnostic("usage", "/bench/pairs", "--pairs requires a value")
+                })?;
+                pairs = val
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0 && !val.starts_with('0') && !val.starts_with('+'))
+                    .ok_or_else(|| {
+                        diagnostic(
+                            "usage",
+                            "/bench/pairs",
+                            "--pairs must be a positive canonical integer",
+                        )
+                    })?;
+                seen_pairs = true;
+                i += 2;
+            }
+            "--out-jsonl" => {
+                if out_jsonl.is_some() {
+                    return Err(diagnostic(
+                        "usage",
+                        "/bench/out_jsonl",
+                        "duplicate --out-jsonl flag",
+                    ));
+                }
+                let val = args.get(i + 1).filter(|v| !v.is_empty()).ok_or_else(|| {
+                    diagnostic("usage", "/bench/out_jsonl", "--out-jsonl requires a path")
+                })?;
+                out_jsonl = Some(PathBuf::from(val));
+                i += 2;
+            }
+            "--out-report" => {
+                if out_report.is_some() {
+                    return Err(diagnostic(
+                        "usage",
+                        "/bench/out_report",
+                        "duplicate --out-report flag",
+                    ));
+                }
+                let val = args.get(i + 1).filter(|v| !v.is_empty()).ok_or_else(|| {
+                    diagnostic("usage", "/bench/out_report", "--out-report requires a path")
+                })?;
+                out_report = Some(PathBuf::from(val));
+                i += 2;
+            }
+            other => {
+                return Err(diagnostic(
+                    "usage",
+                    "/bench",
+                    format!("unexpected argument {other:?}"),
+                ));
+            }
+        }
+    }
+
+    let attempts = run_pilot_benchmark(pairs)?;
+    let summary = summarize_attempts(&attempts);
+    if let Some(path) = &out_jsonl {
+        ensure_parent(path)?;
+        write_jsonl(path, &attempts)?;
+    }
+    if let Some(path) = &out_report {
+        ensure_parent(path)?;
+        let report = format_markdown_report(&summary, &attempts);
+        fs::write(path, report).map_err(|err| diagnostic("io", path, err.to_string()))?;
+    }
+    write_json_line(&summary)
+}
+
+fn bench_summarize_cmd(args: &[OsString]) -> Result<(), Diagnostic> {
+    let (runs_path, rest) = args
+        .split_first()
+        .ok_or_else(|| diagnostic("usage", "/bench/runs", "missing RUNS.jsonl path"))?;
+    let mut out_report: Option<PathBuf> = None;
+    match rest {
+        [] => {}
+        [flag, val] if flag == "--out-report" && !val.is_empty() => {
+            out_report = Some(PathBuf::from(val));
+        }
+        _ => {
+            return Err(diagnostic(
+                "usage",
+                "/bench/summarize",
+                "expected RUNS.jsonl [--out-report PATH]",
+            ));
+        }
+    }
+    let attempts = read_jsonl(Path::new(runs_path))?;
+    let summary = summarize_attempts(&attempts);
+    if let Some(path) = &out_report {
+        ensure_parent(path)?;
+        let report = format_markdown_report(&summary, &attempts);
+        fs::write(path, report).map_err(|err| diagnostic("io", path, err.to_string()))?;
+    }
+    write_json_line(&summary)
+}
+
 fn run(args: &[OsString]) -> Result<bool, Failure> {
     match args {
         [] => help(),
@@ -278,6 +406,12 @@ fn run(args: &[OsString]) -> Result<bool, Failure> {
         }
         [command, snapshot, ops] if command == "apply" => {
             apply_cmd(Path::new(snapshot), Path::new(ops))?;
+        }
+        [command, sub, rest @ ..] if command == "bench" && sub == "run" => {
+            bench_run_cmd(rest)?;
+        }
+        [command, sub, rest @ ..] if command == "bench" && sub == "summarize" => {
+            bench_summarize_cmd(rest)?;
         }
         _ => {
             return Err(Failure::Diagnostic(diagnostic(

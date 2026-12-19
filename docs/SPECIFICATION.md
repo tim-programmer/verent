@@ -484,3 +484,48 @@ Demonstrates all 10 steps of draft §10.1 end to end: import verified ADC, query
 7. Export/restore after commit reproduces canonical bytes, hashes, IDs and fresh `VERIFIED` obligations.
 8. `verent demo adc-slice` succeeds (exit 0) demonstrating all 10 §10.1 steps.
 9. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. Stop after M6; M7 requires explicit approval.
+
+## 15. Controlled experiment harness (M7)
+
+### 15.1 Scope and scientific integrity
+
+M7 delivers a reproducible paired benchmark harness (`src/bench.rs`), 10 frozen task variants across W1, W2 and W7 (`benchmarks/m7_variants.json`), separate hidden acceptance oracles (`benchmarks/oracles/m7_oracles.json`), raw JSONL attempt records (`reports/m7_raw.jsonl`), CLI commands (`verent bench`), and an analysis report (`reports/m7_report.md`) with an explicit proceed/redesign/stop decision. No program schema changes occur (schemas 1–3 and all M1–M6 behaviours remain unchanged).
+
+Scripted offline runs measure real Verent engine behavior (context bytes, tool calls, entity-scope diffs, round-trip integrity, stale-evidence rejection, counterexample replay and elapsed time). They MUST be labeled `scripted-reference-workflow` and MUST NOT be presented as empirical live-LLM accuracy, real tokenizer counts or human-review measurements. External live-LLM runs can be summarized with the exact same scoring and reporting code via `verent bench summarize`.
+
+### 15.2 Frozen task design
+
+- 10 variants across W1 (4 variants), W2 (3 variants) and W7 (3 variants), including a multi-module 16+-definition context-heavy rename variant (`w7_large_context_rename`).
+- 3 paired repetitions per variant (`pair_index` 0, 1, 2) with deterministic distinct seeds across both arms (`text` and `semantic`) = 60 attempts.
+- Frozen per-attempt budget from §7: `max_time_secs = 1800` (30 minutes), `max_tokens = 32000` (estimated at `bytes.div_ceil(4)` when no external tokenizer count is supplied).
+- Hidden oracles are stored in `benchmarks/oracles/m7_oracles.json` (separate from task briefs) and check observable execution outputs, contracts, logical ID preservation, unchanged caller local revisions, and exact entity edit scope.
+
+### 15.3 Record schemas and metrics
+
+- `Arm`: `text` | `semantic`.
+- `FailureMode`: `invalid_edit` | `verification_failed` | `oracle_failed` | `budget_exceeded` | `tool_error`.
+- `AttemptRecord`: `variant_id`, `task`, `arm`, `pair_index`, `seed`, `model_id`, `token_count_source` (`"estimated_bytes_div_4"` | `"provider_reported"`), `input_bytes`, `output_bytes`, `est_tokens`, `tool_calls`, `changed_entities`, `unrelated_edits`, `oracle_passed`, `round_trip_ok`, `stale_rejected`, `counterexample_replayed` (`Option<bool>`), `elapsed_ms`, `failure_mode` (`Option<FailureMode>`), `notes`.
+- `BenchmarkSummary`: per-arm and paired deltas over **all** attempts (including failures!): denominators, accepted rate, median/min/max/IQR of `input_bytes`, `est_tokens`, `tool_calls`, `unrelated_edits`, `elapsed_ms`, round-trip integrity rate, stale-evidence rejection rate, counterexample replay rate, failure-mode breakdown, and raw comparison counts.
+
+### 15.4 Public API and CLI
+
+Crate-root exports from `src/bench.rs`:
+- `Arm`, `FailureMode`, `AttemptRecord`, `ArmStats`, `BenchmarkSummary`, `run_pilot_benchmark`, `summarize_attempts`, `format_markdown_report`, `write_jsonl`, `read_jsonl`
+
+CLI commands (flush stdout explicitly; setup failures emit `Diagnostic` JSON on stderr and exit 1):
+```sh
+verent bench run [--pairs N] [--out-jsonl PATH] [--out-report PATH]
+verent bench summarize RUNS.jsonl [--out-report PATH]
+```
+`verent bench run` executes the frozen variants (default `pairs = 3`), optionally writes raw JSONL and Markdown report files (refusing to overwrite? Allow explicit `--overwrite` or write directly when flags passed — keep simple: write JSONL/Markdown to requested paths, or JSON summary to stdout when omitted). `verent bench summarize` reads JSONL attempt logs and emits the summary JSON (or Markdown report with `--out-report`).
+
+### 15.5 M7 acceptance gates
+
+1. Preserve all M1–M6 tests, hashes and CLI behaviours unchanged.
+2. Frozen 10 variants in `benchmarks/m7_variants.json` and separated hidden oracles in `benchmarks/oracles/m7_oracles.json` validate and execute deterministically.
+3. Paired `text` and `semantic` arms run across all 10 variants × 3 pairs (`60` attempts total) with identical starting snapshots, briefs, budgets, and oracles.
+4. Summary statistics include **all** attempts (including failures), report exact denominators, medians, min/max, and IQR, and accurately track `unrelated_edits`, `round_trip_ok`, `stale_rejected`, and `counterexample_replayed`.
+5. Deliberately injected failing attempts are classified accurately (`oracle_failed`, `verification_failed`, `budget_exceeded`) and never hidden from token/byte distributions.
+6. Reproducible raw JSONL (`reports/m7_raw.jsonl`) and honest report (`reports/m7_report.md`) published with explicit `scripted-reference-workflow` labeling, failure-mode discussion, and an explicit proceed/redesign/stop decision.
+7. `verent bench run` and `verent bench summarize` CLI tests pass (including JSONL round-trip).
+8. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. Stop after M7; M8 requires explicit approval and review of live-LLM evidence.

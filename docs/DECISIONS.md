@@ -148,3 +148,20 @@ Every obligation that cannot be soundly proved or disproved yields `UNKNOWN`. Ev
 - Unapproved policy weakening fails closed with `policy_weakened` (or `approval_required` when entities also need approval). `commit` allows a validated policy-weakened transaction (`policy_hash != hash(repo.policy)`) only when `diff.policy_weakened` is backed by a valid non-self owner `Approval` bound to exact base and candidate hashes and `passed == true`.
 - Any `update_bounds` op triggers `requires_approval`, including identical bounds, because it edits a type boundary.
 - `policy_weakened` currently checks `mode`, `allow_unknown` and `require_non_vacuous`; shrinking `protected_entities` in `validate_with_policy` is recorded as a limitation to address before multi-user governance.
+
+## D028 · M7 deterministic benchmark harness and live-LLM honesty boundary
+
+**Accepted design for M7.** Build a reproducible paired benchmark harness (`src/bench.rs`, `verent bench`) comparing `text` (exported `.vrn` + manifest search/replace + re-import) and `semantic` (`api_version: 1` local queries + `EditOp`) arms across 10 frozen variants of W1, W2 and W7 (`3` paired repetitions each = `60` attempts) with separated task briefs (`benchmarks/m7_variants.json`) and hidden oracles (`benchmarks/oracles/m7_oracles.json`).
+
+- Because no external LLM API is available in this offline environment, scripted calibration runs MUST be labeled `"model_id": "scripted-reference-workflow"` with byte-derived token estimates (`bytes.div_ceil(4)`) explicitly marked as estimates. They measure real Verent structural properties (context bytes, tool calls, unrelated entity edits, round-trip integrity, stale-evidence rejection, counterexample replay and elapsed time), NOT live LLM accuracy, real tokenizer counts or human review time.
+- Support ingesting external live-LLM JSONL logs via `verent bench summarize RUNS.jsonl` so real paired trials can be scored under identical all-attempt distributions (including failures, denominators, medians, min/max and IQR).
+- Record an explicit proceed/redesign/stop decision separating what the structural pilot demonstrates from what still requires live LLM trials before committing to M8.
+
+## D029 · M7 statistics, acceptance formula, and report labeling
+
+**Accepted during M7.** Pin exact benchmark harness statistics and reporting rules confirmed during independent verification:
+
+- `DistributionStats` uses R-7 linear interpolation over sorted values (`p25`, `p75`, `median` averaging the two middle values for even `n`, `iqr = p75 - p25`).
+- Strict `accepted_attempts` requires `failure_mode.is_none() && oracle_passed && round_trip_ok && stale_rejected`. Every attempt — including failures — remains in byte/token/tool-call/elapsed distributions and denominators.
+- `AttemptRecord` stores `usize` byte/token/tool/unrelated counts, `u64` `seed`/`elapsed_ms`, and `changed_entities: Vec<String>`. `format_markdown_report(&BenchmarkSummary, &[AttemptRecord])` emits sorted unique `model_id` and `token_count_source` values from the attempts (e.g., `scripted-reference-workflow`, `estimated_bytes_div_4`) and labels combined I/O tokens explicitly.
+- `verent bench run --pairs 0` fails closed with a `Diagnostic` on stderr (exit 1).

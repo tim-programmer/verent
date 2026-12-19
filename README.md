@@ -6,7 +6,7 @@ Verent 0.1.0 · repository and CLI `verent` · source extension `.vrn`
 
 Verent is a programming system for AI authors and human reviewers. Its Rust kernel works directly with a structured program. References use stable logical IDs so a caller can survive a callee rename without a source rewrite.
 
-**M0 through M6 are accepted (complete vertical slice).** The kernel checks structure, scope, scalar types and contracts (schema 3), then produces immutable snapshots. The source view supports import, export and inspection. A bounded reference interpreter evaluates scalar functions with checked faults, the verifier checks contract and safety obligations with replayable counterexamples and a pluggable `QF_BV` SMT-LIB 2 adapter, the semantic agent interface provides local queries, budget-bounded context packages, typed edits, impact projection and a closed `api_version: 1` JSON API, and the transactional repository enforces preview diffs, strict commit/abort, policy checks, separate owner approvals and regression replay. The controlled experiment (M7) and later increments remain planned. See [current results and limitations](docs/STATUS.md).
+**M0 through M7 are accepted (M8 held pending live-LLM trial).** Verent includes the scalar semantic kernel (schemas 1–3), reversible `.vrn` + manifest projection, bounded checked interpreter, `requires`/`ensures` verifier (`verent-exact:1` + pluggable `QF_BV` SMT-LIB 2 adapter), stateless `api_version: 1` agent query/edit/context interface, in-memory transactional repository with governance and owner approvals, the complete §10.1 ADC vertical slice, and the reproducible M7 paired benchmark harness (`verent bench`). See [M7 report](reports/m7_report.md) and [current results and limitations](docs/STATUS.md).
 
 ## 1. Build and test
 
@@ -120,7 +120,17 @@ cargo run --offline --locked -- demo adc-slice
 
 This imports `examples/adc_verified.vrn`, queries its contract and types by ID, verifies the baseline, rejects and aborts a constant-zero draft (`4095 -> 0`, expected `3300`), commits the repaired implementation with regression tests, renames `adc_to_mv` to `sample_to_mv` with separate owner approval while preserving `fn_adc_to_mv`, exports `.vrn` + manifest, restores a fresh `Snapshot`, and reproduces all 8 `VERIFIED` obligations.
 
-## 8. Project memory
+## 8. Run or summarize the M7 benchmark harness
+
+Re-run the 60-attempt paired offline calibration or score external live-LLM JSONL logs:
+
+```sh
+cargo run --offline --locked -- bench summarize reports/m7_raw.jsonl
+```
+
+See [reports/m7_report.md](reports/m7_report.md) for the scripted-calibration results (`HOLD ON M8 (HARNESS READY; LIVE LLM TRIAL REQUIRED)`). Live-LLM accuracy, real tokenizer counts and human review latency are **not measured** until external paired trials are supplied to `verent bench summarize`.
+
+## 9. Project memory
 
 - [Specification and wire format](docs/SPECIFICATION.md)
 - [Architecture and trust boundary](docs/ARCHITECTURE.md)

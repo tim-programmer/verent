@@ -4,6 +4,7 @@
 //! and scalar typing. Evaluation is exploratory; verification is a later milestone.
 
 mod api;
+mod bench;
 mod check;
 mod edit;
 mod evaluator;
@@ -16,6 +17,10 @@ mod tx;
 mod verify;
 
 pub use api::{handle_api_json, parse_operations_json, ApiRequest, ApiResponse};
+pub use bench::{
+    format_markdown_report, read_jsonl, run_pilot_benchmark, summarize_attempts, write_jsonl, Arm,
+    ArmStats, AttemptRecord, BenchmarkSummary, DistributionStats, FailureMode,
+};
 pub use edit::{
     analyze_impact, apply_edits, ChangeKind, EditOp, EntityChange, ImpactReport, ImpactedEntity,
 };

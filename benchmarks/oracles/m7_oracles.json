@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "visibility": "hidden acceptance oracles (not exposed to evaluated arms)",
+  "oracles": [
+    {
+      "variant_id": "w1_repair_const_zero",
+      "kind": "adc_full_sweep_and_contracts",
+      "function_id": "fn_adc_to_mv",
+      "expected_name": "adc_to_mv",
+      "require_verified": true,
+      "expects_counterexample_replay": true
+    },
+    {
+      "variant_id": "w1_repair_wrong_divisor",
+      "kind": "adc_full_sweep_and_contracts",
+      "function_id": "fn_adc_to_mv",
+      "expected_name": "adc_to_mv",
+      "require_verified": true,
+      "expects_counterexample_replay": true
+    },
+    {
+      "variant_id": "w1_add_contract_and_verify",
+      "kind": "adc_full_sweep_and_contracts",
+      "function_id": "fn_adc_to_mv",
+      "expected_name": "adc_to_mv",
+      "require_verified": true,
+      "expects_counterexample_replay": false
+    },
+    {
+      "variant_id": "w1_rename_preserving_id",
+      "kind": "rename_and_adc_sweep",
+      "function_id": "fn_adc_to_mv",
+      "expected_name": "sample_to_mv",
+      "require_verified": true,
+      "expects_counterexample_replay": false
+    },
+    {
+      "variant_id": "w2_repair_unchecked_add",
+      "kind": "counter_full_sweep",
+      "function_id": "fn_next_saturating",
+      "expected_name": "next_saturating",
+      "policy": "saturating",
+      "expects_counterexample_replay": true
+    },
+    {
+      "variant_id": "w2_repair_wrapping_policy",
+      "kind": "counter_full_sweep",
+      "function_id": "fn_next_wrapping",
+      "expected_name": "next_wrapping",
+      "policy": "wrapping",
+      "expects_counterexample_replay": false
+    },
+    {
+      "variant_id": "w2_rename_saturating",
+      "kind": "rename_and_counter_sweep",
+      "function_id": "fn_next_saturating",
+      "expected_name": "step_saturating",
+      "policy": "saturating",
+      "expects_counterexample_replay": false
+    },
+    {
+      "variant_id": "w7_rename_shared_utility",
+      "kind": "w7_rename_oracle",
+      "function_id": "fn_scale_u16",
+      "expected_name": "rescale_u16",
+      "unchanged_caller_ids": ["fn_read_a", "fn_read_b"],
+      "expects_counterexample_replay": false
+    },
+    {
+      "variant_id": "w7_replace_utility_body",
+      "kind": "w7_body_div4_oracle",
+      "function_id": "fn_scale_u16",
+      "expected_name": "scale_u16",
+      "unchanged_caller_ids": ["fn_read_a", "fn_read_b"],
+      "expects_counterexample_replay": false
+    },
+    {
+      "variant_id": "w7_large_context_rename",
+      "kind": "w7_rename_oracle",
+      "function_id": "fn_scale_u16",
+      "expected_name": "rescale_u16",
+      "unchanged_caller_ids": ["fn_read_a", "fn_read_b"],
+      "expects_counterexample_replay": false
+    }
+  ]
+}

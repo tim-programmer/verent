@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "experiment": "M7-pilot",
+  "budget": {
+    "max_time_secs": 1800,
+    "max_tokens": 32000
+  },
+  "default_pairs": 3,
+  "base_seeds": [1001, 2002, 3003],
+  "variants": [
+    {
+      "id": "w1_repair_const_zero",
+      "task": "W1",
+      "brief": "Repair metrology.adc_to_mv so it converts ideal 12-bit samples to millivolts at a 3300 mV reference using truncation toward zero.",
+      "authorized_entities": ["fn_adc_to_mv"]
+    },
+    {
+      "id": "w1_repair_wrong_divisor",
+      "task": "W1",
+      "brief": "Fix the off-by-one divisor defect in metrology.adc_to_mv so sample 4095 yields 3300 mV.",
+      "authorized_entities": ["fn_adc_to_mv"]
+    },
+    {
+      "id": "w1_add_contract_and_verify",
+      "task": "W1",
+      "brief": "Add upper-bound and endpoint ensures contracts to metrology.adc_to_mv without changing its body.",
+      "authorized_entities": ["fn_adc_to_mv"]
+    },
+    {
+      "id": "w1_rename_preserving_id",
+      "task": "W1",
+      "brief": "Rename metrology.adc_to_mv to sample_to_mv while preserving logical ID fn_adc_to_mv.",
+      "authorized_entities": ["fn_adc_to_mv"]
+    },
+    {
+      "id": "w2_repair_unchecked_add",
+      "task": "W2",
+      "brief": "Repair sequence.next_saturating so advancing 255u8 saturates at 255u8 instead of overflowing.",
+      "authorized_entities": ["fn_next_saturating"]
+    },
+    {
+      "id": "w2_repair_wrapping_policy",
+      "task": "W2",
+      "brief": "Repair sequence.next_wrapping so advancing 255u8 explicitly wraps to 0u8.",
+      "authorized_entities": ["fn_next_wrapping"]
+    },
+    {
+      "id": "w2_rename_saturating",
+      "task": "W2",
+      "brief": "Rename sequence.next_saturating to step_saturating while preserving logical ID fn_next_saturating.",
+      "authorized_entities": ["fn_next_saturating"]
+    },
+    {
+      "id": "w7_rename_shared_utility",
+      "task": "W7",
+      "brief": "Rename scaling.scale_u16 to rescale_u16 across callers without changing caller logic or IDs.",
+      "authorized_entities": ["fn_scale_u16"]
+    },
+    {
+      "id": "w7_replace_utility_body",
+      "task": "W7",
+      "brief": "Change scaling.scale_u16 body from dividing by 2u16 to dividing by 4u16 without editing callers.",
+      "authorized_entities": ["fn_scale_u16"]
+    },
+    {
+      "id": "w7_large_context_rename",
+      "task": "W7",
+      "brief": "In a multi-module codebase containing 16+ unrelated helpers, rename scaling.scale_u16 to rescale_u16 without editing unrelated entities.",
+      "authorized_entities": ["fn_scale_u16"]
+    }
+  ]
+}
