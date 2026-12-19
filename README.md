@@ -128,7 +128,7 @@ Re-run the 60-attempt paired offline calibration or score external live-LLM JSON
 cargo run --offline --locked -- bench summarize reports/m7_raw.jsonl
 ```
 
-See [reports/m7_report.md](reports/m7_report.md) for the scripted offline calibration and [reports/m7_live_analysis.md](reports/m7_live_analysis.md) for the 20-run live `gemini-4-hydrogen-tiered-high` pilot (`REDESIGN SEMANTIC API SURFACE BEFORE M8`). Human review latency remains unmeasured.
+See [reports/m7_report.md](reports/m7_report.md) for the scripted offline calibration, [reports/m7_live_analysis.md](reports/m7_live_analysis.md) for the M7 live pilot, and [reports/m7_live_v2_analysis.md](reports/m7_live_v2_analysis.md) for the M7.1 live re-trial including the 267-function W7 scale fixture (`42/42` live runs accepted across v1+v2; M8 held pending authorization). Human review latency remains unmeasured.
 
 ## 9. Project memory
 

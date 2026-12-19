@@ -32,7 +32,7 @@ The historical [§10 plan](AI_NATIVE_LANGUAGE_SPEC_v0.1.md#10-milestone-plan) de
 
 ## M7 · Controlled experiment
 
-**Accepted 2026-12-19 (live pilot decision: redesign semantic API before M8).** Depends on M6. Test whether the architecture helps using a benchmark harness, paired text and semantic workflows, measured metrics and a report. Publish reproducible raw results, discuss failures and explicitly decide whether to proceed, redesign or stop. [M7 evidence](STATUS.md#10-m7-evidence) records `src/bench.rs`, 60 offline calibration runs ([raw](../reports/m7_raw.jsonl), [report](../reports/m7_report.md)), 20 live `gemini-4-hydrogen-tiered-high` subagent runs with provider-reported tokens ([raw](../reports/m7_live_raw.jsonl), [analysis](../reports/m7_live_analysis.md)) and all 202 tests passing in both debug and release.
+**Accepted 2026-12-19 (live re-trial decision: keep dual `.vrn` + semantic kernel; M8 held pending authorization).** Depends on M6. Test whether the architecture helps using a benchmark harness, paired text and semantic workflows, measured metrics and a report. Publish reproducible raw results, discuss failures and explicitly decide whether to proceed, redesign or stop. [M7 evidence](STATUS.md#10-m7-evidence) records `src/bench.rs`, 60 offline calibration runs ([raw](../reports/m7_raw.jsonl), [report](../reports/m7_report.md)), 20 M7 live runs ([analysis](../reports/m7_live_analysis.md)), M7.1 API redesign (`D031`, 210/210 tests), and 22 M7.1 live re-trial runs ([raw](../reports/m7_live_v2_raw.jsonl), [report](../reports/m7_live_v2_report.md), [analysis](../reports/m7_live_v2_analysis.md)).
 
 ## M8 · Practical language subset
 
