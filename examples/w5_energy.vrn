@@ -1,0 +1,15 @@
+module energy;
+
+type AccumResult = enum { Total(u32), Overflow };
+
+fn accumulate_checked(total: u32, delta: u32) -> AccumResult {
+    return if (4294967295u32 - delta) < total { AccumResult::Overflow } else { AccumResult::Total(total + delta) };
+}
+
+fn accumulate_saturating(total: u32, delta: u32) -> u32 {
+    return if (4294967295u32 - delta) < total { 4294967295u32 } else { total + delta };
+}
+
+fn is_overflow(total: u32, delta: u32) -> bool {
+    return match accumulate_checked(total, delta) { Total(v) => false, Overflow => true };
+}

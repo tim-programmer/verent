@@ -6,7 +6,7 @@ Verent 0.1.0 · repository and CLI `verent` · source extension `.vrn`
 
 Verent is a programming system for AI authors and human reviewers. Its Rust kernel works directly with a structured program. References use stable logical IDs so a caller can survive a callee rename without a source rewrite.
 
-**M0 through M7 are accepted (M8 held pending live-LLM trial).** Verent includes the scalar semantic kernel (schemas 1–3), reversible `.vrn` + manifest projection, bounded checked interpreter, `requires`/`ensures` verifier (`verent-exact:1` + pluggable `QF_BV` SMT-LIB 2 adapter), stateless `api_version: 1` agent query/edit/context interface, in-memory transactional repository with governance and owner approvals, the complete §10.1 ADC vertical slice, and the reproducible M7 paired benchmark harness (`verent bench`). See [M7 report](reports/m7_report.md) and [current results and limitations](docs/STATUS.md).
+**M0 through M8 are accepted (including M7.1 API redesign and schema-4 L1).** Verent includes the scalar and L1 semantic kernel (schemas 1–4: `record`, `array`, unified `enum`, exhaustive `match`, pure bounded `for_range` with invariants), reversible `.vrn` + manifest projection, bounded checked interpreter, `requires`/`ensures` verifier (`verent-exact:1` + pluggable `QF_BV` SMT-LIB 2 adapter, honest `UNKNOWN` for L1), compact semantic agent interface (`verent schema`, `api_version: 1`, `replace_body_vrn`/`replace_contracts_vrn`), in-memory transactional repository with governance and owner approvals, the §10.1 ADC vertical slice, the M7 paired benchmark harness + live trial reports, and workloads W1–W9. See [current results and limitations](docs/STATUS.md).
 
 ## 1. Build and test
 
@@ -130,7 +130,21 @@ cargo run --offline --locked -- bench summarize reports/m7_raw.jsonl
 
 See [reports/m7_report.md](reports/m7_report.md) for the scripted offline calibration, [reports/m7_live_analysis.md](reports/m7_live_analysis.md) for the M7 live pilot, and [reports/m7_live_v2_analysis.md](reports/m7_live_v2_analysis.md) for the M7.1 live re-trial including the 267-function W7 scale fixture (`42/42` live runs accepted across v1+v2; M8 held pending authorization). Human review latency remains unmeasured.
 
-## 9. Project memory
+## 9. Run L1 workloads (W3–W6)
+
+All four L1 examples round-trip byte-for-byte with and without manifests: [W3 packet validation](examples/w3_packet.vrn), [W4 sample window](examples/w4_window.vrn), [W5 energy accumulator](examples/w5_energy.vrn), and [W6 firmware update state machine](examples/w6_fw_update.vrn).
+
+```sh
+l1_dir=$(mktemp -d)
+./target/debug/verent import examples/w4_window.vrn examples/w4_window.manifest.json > "$l1_dir/w4.json"
+./target/debug/verent run "$l1_dir/w4.json" window.window_sum 10 20 30 40
+./target/debug/verent import examples/w6_fw_update.vrn examples/w6_fw_update.manifest.json > "$l1_dir/w6.json"
+./target/debug/verent run "$l1_dir/w6.json" fw_update.step_code 0 0
+```
+
+See [SPECIFICATION §16](docs/SPECIFICATION.md#16-practical-language-subset-l1-m8) for schema-4 L1 syntax, bounds and honest `UNKNOWN` verification status.
+
+## 10. Project memory
 
 - [Specification and wire format](docs/SPECIFICATION.md)
 - [Architecture and trust boundary](docs/ARCHITECTURE.md)

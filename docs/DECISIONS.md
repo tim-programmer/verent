@@ -188,3 +188,13 @@ Every obligation that cannot be soundly proved or disproved yields `UNKNOWN`. Ev
 
 - **Outcome:** Both arms achieved `11/11` accepted, `0` unrelated edits, `11/11` round-trip, `11/11` stale rejection and `3/3` counterexample replay. `verent schema` cut `w1_repair_const_zero` [text] tokens by `-64.2%` (`62,440 → 22,362`, `4 → 0` retries), and semantic beat text on `input_bytes` for both `w7_large_context_rename` (`-14.9%`) and `w7_xlarge_267fn_rename` (`-4.8%`). However, semantic median uncached tokens remained higher (`38,766.0` vs `23,311.0`, `+66.3%`) — partly due to a disclosed prompt confound (all `11/11` semantic runs hit `missing field api_version` on their first `verent api` call) and partly due to multi-step JSON envelope / `ops.json` overhead compared with `edit_file` + `grep`/`sed` on `.vrn`.
 - **Decision:** Keep `.vrn` as a first-class editing surface alongside the semantic kernel (logical IDs, verification, counterexample replay and strict transactions). Keep M8 on hold until explicitly authorized; consider concise one-call semantic CLI verbs (`verent rename`, `verent edit-body`, `verent edit-contracts`) and clean `pairs = 3` multi-model replication if continuing the H1 experiment.
+
+## D033 · Additive schema 4 for L1 composite types, matching, and bounded loops
+
+**Accepted design for M8 (authorized 2026-12-19).** Extend Verent additively to schema 4 without changing schemas 1–3 or any existing M1–M7.1 canonical bytes, hashes, or tests:
+
+- Add optional trailing `l1: Option<L1Type>` on `TypeDef` (`Record { fields }`, `Array { elem, len }`, `Enum { variants }`, omitted when `None`; requires `repr: Primitive::Unit` and `bounds: None`). One unified `Enum` covers `Option<T>`, `Result<T, E>`, and state-machine enums.
+- Add L1 `Expr` variants (`ArrayLit`, `Index`, `RecordLit`, `Field`, `Variant`, `Match`) with mandatory exhaustive matching on `Enum`, plus pure bounded loop `Stmt::ForRange { index, start, end, acc, init, invariant, step }` (capped at `MAX_LOOP_ITERS = 1_024`, charging step fuel every iteration, checking optional `invariant` at entry and after each step).
+- Remove `Copy` from `Value` (retain `Clone`) and add `Array`, `Record`, and `Variant` runtime values. Report explicit `out_of_bounds`, `invariant`, and `loop_limit` faults.
+- In `src/verify.rs` and `src/smt.rs`, return explicit `Status::Unknown` for schema-4 L1 functions/types until formal composite/loop proof rules exist (never falsely claim `VERIFIED`).
+- Execute M8 in two verified phases: **M8a** (schema 4 kernel, evaluator, `.vrn` round trips, honest `UNKNOWN` verifier guard) and **M8b** (expanded workloads W3–W6, W8–W9, benchmarks, final docs).

@@ -26,6 +26,7 @@ pub fn alias(id: &str, module: &str, name: &str, repr: Primitive) -> TypeDef {
         name: name.into(),
         repr,
         bounds: None,
+        l1: None,
     }
 }
 

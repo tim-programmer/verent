@@ -1,0 +1,20 @@
+module window;
+
+type Window = array<u16, 4>;
+
+fn window_avg(a: u16, b: u16, c: u16, d: u16) -> u32 {
+    return window_sum(a, b, c, d) / 4u32;
+}
+
+fn window_get(a: u16, b: u16, c: u16, d: u16, idx: u32) -> u16 {
+    let win: Window = [a, b, c, d];
+    return win[idx];
+}
+
+fn window_sum(a: u16, b: u16, c: u16, d: u16) -> u32 {
+    let win: Window = [a, b, c, d];
+    for i: u32 in 0u32..4u32 acc total: u32 = 0u32 invariant !(262140u32 < total) {
+        total + widen<u32>(win[i])
+    }
+    return total;
+}

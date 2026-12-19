@@ -147,7 +147,11 @@ The interpreter charges before each function, statement and expression. In the A
 
 [src/bench.rs](../src/bench.rs) runs reproducible paired comparisons (`Arm::Text` vs `Arm::Semantic`) across the 10 frozen variants in [benchmarks/m7_variants.json](../benchmarks/m7_variants.json) against separated hidden oracles in [benchmarks/oracles/m7_oracles.json](../benchmarks/oracles/m7_oracles.json). It invokes the real Verent engine (`export_source`, `import_source`, `handle_api_json`, `apply_edits`, `analyze_impact`, `verify_function`, `execute`, `check_evidence`, `replay_counterexample`) and records `AttemptRecord` JSONL logs (`reports/m7_raw.jsonl`), R-7 order statistics over **all** attempts including failures, and Markdown reports (`reports/m7_report.md`). External live-LLM JSONL logs plug into the same scoring path via `verent bench summarize`.
 
-## 10. Trust and future extension
+## 10. L1 composite types and bounded loops
+
+Additive schema 4 (D033, [SPECIFICATION §16](SPECIFICATION.md#16-practical-language-subset-l1-m8)) extends `TypeDef` with optional `l1: Option<L1Type>` (`record`, `array` up to `MAX_ARRAY_LEN = 256`, unified `enum` for `Option`/`Result`/state enums), `Expr` with `ArrayLit`/`Index`/`RecordLit`/`Field`/`Variant`/exhaustive `Match`, and `Stmt` with pure bounded `ForRange` (`MAX_LOOP_ITERS = 1_024`, optional `invariant` checked on entry and each step). Schemas 1–3 bytes and hashes remain unchanged. `Value` drops `Copy` (retains `Clone`) and adds `Array`, `Record` and `Variant`. The evaluator reports explicit `out_of_bounds`, `invariant` and `loop_limit` faults. `verify_function` returns honest `Status::Unknown` and `emit_smt2` returns `unsupported` for schema-4 L1 functions (and callers transitively calling them) until formal L1 proof rules exist.
+
+## 11. Trust and future extension
 
 The validation boundary trusts Rust, the locked serialization and digest libraries, local validation logic and available host resources. Wire input is untrusted. Computed indexes and fingerprints never come from a document. The library gives no tamper authentication, persistent ID registry, concurrency control, remote isolation or storage durability. All author-supplied IDs require checking in each candidate. Programs can only select the interpreter’s scalar operations. They cannot issue host commands or access files, devices or network resources. The CLI reads the requested files before evaluation.
 

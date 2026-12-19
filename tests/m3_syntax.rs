@@ -161,6 +161,7 @@ fn refined_type(
             min: min.into(),
             max: max.into(),
         }),
+        l1: None,
     }
 }
 

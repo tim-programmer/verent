@@ -739,6 +739,7 @@ fn linear_call_chain(depth: usize, refined_leaf_param: bool) -> Snapshot {
                         min: "10".into(),
                         max: "20".into(),
                     }),
+                    l1: None,
                 });
                 vec![support::binding("p_x", "x", named("t_range"))]
             } else {

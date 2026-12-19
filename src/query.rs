@@ -707,12 +707,79 @@ pub(crate) fn entity_kind(snapshot: &Snapshot, id: &str) -> Option<SymbolKind> {
     None
 }
 
+fn expr_has_binding(root: &Expr, id: &str) -> bool {
+    let mut stack = vec![root];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            Expr::Read(_) | Expr::Int { .. } | Expr::Bool(_) | Expr::Unit => {}
+            Expr::Binary { left, right, .. }
+            | Expr::Index {
+                array: left,
+                index: right,
+            } => {
+                stack.push(left);
+                stack.push(right);
+            }
+            Expr::Call { args, .. } | Expr::ArrayLit { items: args, .. } => {
+                stack.extend(args.iter());
+            }
+            Expr::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                stack.push(condition);
+                stack.push(then_branch);
+                stack.push(else_branch);
+            }
+            Expr::Widen { value, .. }
+            | Expr::Convert { value, .. }
+            | Expr::Field { record: value, .. } => stack.push(value),
+            Expr::RecordLit { fields, .. } => {
+                for f in fields {
+                    stack.push(&f.value);
+                }
+            }
+            Expr::Variant {
+                payload: Some(p), ..
+            } => stack.push(p),
+            Expr::Variant { payload: None, .. } => {}
+            Expr::Match { scrutinee, arms } => {
+                stack.push(scrutinee);
+                for arm in arms {
+                    if arm.binding.as_ref().is_some_and(|b| b.id == id) {
+                        return true;
+                    }
+                    stack.push(&arm.body);
+                }
+            }
+        }
+    }
+    false
+}
+
 fn is_binding(program: &Program, id: &str) -> bool {
     program.functions.iter().any(|f| {
         f.params.iter().any(|p| p.id == id)
             || f.body.iter().any(|stmt| match stmt {
-                Stmt::Let { binding, .. } => binding.id == id,
-                Stmt::Return(_) => false,
+                Stmt::Let { binding, value } => binding.id == id || expr_has_binding(value, id),
+                Stmt::ForRange {
+                    index,
+                    start,
+                    end,
+                    acc,
+                    init,
+                    step,
+                    ..
+                } => {
+                    index.id == id
+                        || acc.id == id
+                        || expr_has_binding(start, id)
+                        || expr_has_binding(end, id)
+                        || expr_has_binding(init, id)
+                        || expr_has_binding(step, id)
+                }
+                Stmt::Return(expr) => expr_has_binding(expr, id),
             })
     })
 }

@@ -1,6 +1,7 @@
 use super::{display_name, primitive_name};
 use crate::{
-    ContractSummary, Expr, Function, Module, Op, Pred, Program, Snapshot, Stmt, TypeDef, TypeRef,
+    ContractSummary, Expr, Function, L1Type, Module, Op, Pred, Program, Snapshot, Stmt, TypeDef,
+    TypeRef,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -54,6 +55,7 @@ impl<'a> Renderer<'a> {
         locals: &BTreeMap<&str, &str>,
         expr: &Expr,
         parenthesize_binary: bool,
+        allow_record_lit: bool,
     ) {
         match expr {
             Expr::Read(id) => display_name(out, locals[id.as_str()]),
@@ -68,9 +70,10 @@ impl<'a> Renderer<'a> {
                 if parenthesize_binary {
                     out.push('(');
                 }
-                self.expr(out, current, locals, left, true);
+                let inner_allow_record = allow_record_lit || parenthesize_binary;
+                self.expr(out, current, locals, left, true, inner_allow_record);
                 out.push_str(op_symbol(*op));
-                self.expr(out, current, locals, right, true);
+                self.expr(out, current, locals, right, true, inner_allow_record);
                 if parenthesize_binary {
                     out.push(')');
                 }
@@ -82,7 +85,7 @@ impl<'a> Renderer<'a> {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    self.expr(out, current, locals, arg, false);
+                    self.expr(out, current, locals, arg, false, true);
                 }
                 out.push(')');
             }
@@ -92,11 +95,11 @@ impl<'a> Renderer<'a> {
                 else_branch,
             } => {
                 out.push_str("if ");
-                self.expr(out, current, locals, condition, false);
+                self.expr(out, current, locals, condition, false, false);
                 out.push_str(" { ");
-                self.expr(out, current, locals, then_branch, false);
+                self.expr(out, current, locals, then_branch, false, true);
                 out.push_str(" } else { ");
-                self.expr(out, current, locals, else_branch, false);
+                self.expr(out, current, locals, else_branch, false, true);
                 out.push_str(" }");
             }
             Expr::Widen { ty, value } | Expr::Convert { ty, value } => {
@@ -106,8 +109,109 @@ impl<'a> Renderer<'a> {
                     "convert"
                 };
                 write!(out, "{name}<{}>(", primitive_name(*ty)).expect("string writes cannot fail");
-                self.expr(out, current, locals, value, false);
+                self.expr(out, current, locals, value, false, true);
                 out.push(')');
+            }
+            Expr::ArrayLit { items, .. } => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    self.expr(out, current, locals, item, false, true);
+                }
+                out.push(']');
+            }
+            Expr::Index { array, index } => {
+                let wrap = matches!(
+                    array.as_ref(),
+                    Expr::Binary { .. }
+                        | Expr::If { .. }
+                        | Expr::Match { .. }
+                        | Expr::RecordLit { .. }
+                );
+                if wrap {
+                    out.push('(');
+                }
+                self.expr(out, current, locals, array, false, true);
+                if wrap {
+                    out.push(')');
+                }
+                out.push('[');
+                self.expr(out, current, locals, index, false, true);
+                out.push(']');
+            }
+            Expr::RecordLit { ty, fields } => {
+                if !allow_record_lit {
+                    out.push('(');
+                }
+                self.qualified(out, current, ty);
+                out.push_str(" { ");
+                for (i, field) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    display_name(out, &field.field);
+                    out.push_str(": ");
+                    self.expr(out, current, locals, &field.value, false, true);
+                }
+                out.push_str(" }");
+                if !allow_record_lit {
+                    out.push(')');
+                }
+            }
+            Expr::Field { record, field } => {
+                let wrap = matches!(
+                    record.as_ref(),
+                    Expr::Binary { .. }
+                        | Expr::If { .. }
+                        | Expr::Match { .. }
+                        | Expr::RecordLit { .. }
+                );
+                if wrap {
+                    out.push('(');
+                }
+                self.expr(out, current, locals, record, false, true);
+                if wrap {
+                    out.push(')');
+                }
+                out.push('.');
+                display_name(out, field);
+            }
+            Expr::Variant {
+                ty,
+                variant,
+                payload,
+            } => {
+                self.qualified(out, current, ty);
+                out.push_str("::");
+                display_name(out, variant);
+                if let Some(p) = payload {
+                    out.push('(');
+                    self.expr(out, current, locals, p, false, true);
+                    out.push(')');
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                out.push_str("match ");
+                self.expr(out, current, locals, scrutinee, false, false);
+                out.push_str(" { ");
+                for (i, arm) in arms.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    display_name(out, &arm.variant);
+                    let mut arm_locals = locals.clone();
+                    if let Some(binding) = &arm.binding {
+                        out.push('(');
+                        display_name(out, &binding.name);
+                        out.push(')');
+                        arm_locals.insert(&binding.id, &binding.name);
+                    }
+                    out.push_str(" => ");
+                    self.expr(out, current, &arm_locals, &arm.body, false, true);
+                }
+                out.push_str(" }");
             }
         }
     }
@@ -181,10 +285,47 @@ impl<'a> Renderer<'a> {
     fn render_type(&self, out: &mut String, ty: &TypeDef) {
         out.push_str("type ");
         display_name(out, &ty.name);
-        write!(out, " = {}", primitive_name(ty.repr)).expect("string writes cannot fail");
-        if let Some(bounds) = &ty.bounds {
-            write!(out, " where {} <= value <= {}", bounds.min, bounds.max)
-                .expect("string writes cannot fail");
+        out.push_str(" = ");
+        match &ty.l1 {
+            None => {
+                out.push_str(primitive_name(ty.repr));
+                if let Some(bounds) = &ty.bounds {
+                    write!(out, " where {} <= value <= {}", bounds.min, bounds.max)
+                        .expect("string writes cannot fail");
+                }
+            }
+            Some(L1Type::Record { fields }) => {
+                out.push_str("record { ");
+                for (i, field) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    display_name(out, &field.name);
+                    out.push_str(": ");
+                    self.ty(out, &ty.module, &field.ty);
+                }
+                out.push_str(" }");
+            }
+            Some(L1Type::Array { elem, len }) => {
+                out.push_str("array<");
+                self.ty(out, &ty.module, elem);
+                write!(out, ", {len}>").expect("string writes cannot fail");
+            }
+            Some(L1Type::Enum { variants }) => {
+                out.push_str("enum { ");
+                for (i, variant) in variants.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    display_name(out, &variant.name);
+                    if let Some(payload) = &variant.payload {
+                        out.push('(');
+                        self.ty(out, &ty.module, payload);
+                        out.push(')');
+                    }
+                }
+                out.push_str(" }");
+            }
         }
         out.push_str(";\n");
     }
@@ -232,15 +373,58 @@ impl<'a> Renderer<'a> {
                     out.push_str(": ");
                     self.ty(out, module_id, &binding.ty);
                     out.push_str(" = ");
-                    self.expr(out, module_id, &locals, value, false);
+                    self.expr(out, module_id, &locals, value, false, true);
                     locals.insert(&binding.id, &binding.name);
+                    out.push_str(";\n");
+                }
+                Stmt::ForRange {
+                    index,
+                    start,
+                    end,
+                    acc,
+                    init,
+                    invariant,
+                    step,
+                } => {
+                    out.push_str("    for ");
+                    display_name(out, &index.name);
+                    out.push_str(": ");
+                    self.ty(out, module_id, &index.ty);
+                    out.push_str(" in ");
+                    self.expr(out, module_id, &locals, start, false, true);
+                    out.push_str("..");
+                    self.expr(out, module_id, &locals, end, false, true);
+                    out.push_str(" acc ");
+                    display_name(out, &acc.name);
+                    out.push_str(": ");
+                    self.ty(out, module_id, &acc.ty);
+                    out.push_str(" = ");
+                    self.expr(out, module_id, &locals, init, false, false);
+                    if let Some(inv) = invariant {
+                        let mut inv_locals: BTreeMap<&str, &str> = function
+                            .params
+                            .iter()
+                            .map(|p| (p.id.as_str(), p.name.as_str()))
+                            .collect();
+                        inv_locals.insert(&index.id, &index.name);
+                        inv_locals.insert(&acc.id, &acc.name);
+                        out.push_str(" invariant ");
+                        Self::pred(out, &inv_locals, inv, false, false);
+                    }
+                    out.push_str(" {\n        ");
+                    let mut step_locals = locals.clone();
+                    step_locals.insert(&index.id, &index.name);
+                    step_locals.insert(&acc.id, &acc.name);
+                    self.expr(out, module_id, &step_locals, step, false, true);
+                    out.push_str("\n    }\n");
+                    locals.insert(&acc.id, &acc.name);
                 }
                 Stmt::Return(expr) => {
                     out.push_str("    return ");
-                    self.expr(out, module_id, &locals, expr, false);
+                    self.expr(out, module_id, &locals, expr, false, true);
+                    out.push_str(";\n");
                 }
             }
-            out.push_str(";\n");
         }
         out.push_str("}\n");
     }

@@ -1,0 +1,18 @@
+module packet;
+
+type Header = record { magic: u16, version: u8, length: u16 };
+
+type PacketResult = enum { Ok(u16), Err(u8) };
+
+fn unwrap_length(res: PacketResult) -> u16 {
+    return match res { Ok(len) => len, Err(code) => 0u16 };
+}
+
+fn validate_and_unwrap(magic: u16, version: u8, length: u16) -> u16 {
+    return unwrap_length(validate_header(magic, version, length));
+}
+
+fn validate_header(magic: u16, version: u8, length: u16) -> PacketResult {
+    let hdr: Header = Header { magic: magic, version: version, length: length };
+    return if hdr.magic == 4242u16 { if hdr.version == 1u8 { if (hdr.length == 0u16) || (1024u16 < hdr.length) { PacketResult::Err(3u8) } else { PacketResult::Ok(hdr.length) } } else { PacketResult::Err(2u8) } } else { PacketResult::Err(1u8) };
+}

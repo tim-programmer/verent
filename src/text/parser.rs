@@ -7,15 +7,44 @@ const MAX_PARSER_NESTING: usize = 64;
 pub(super) struct Module {
     pub name: String,
     pub imports: Vec<String>,
-    pub types: Vec<Alias>,
+    pub types: Vec<TypeDecl>,
     pub functions: Vec<Function>,
 }
 
 #[derive(Debug)]
-pub(super) struct Alias {
+pub(super) struct TypeDecl {
     pub name: String,
-    pub repr: Primitive,
-    pub bounds: Option<Bounds>,
+    pub kind: TypeKind,
+}
+
+#[derive(Debug)]
+pub(super) enum TypeKind {
+    Scalar {
+        repr: Primitive,
+        bounds: Option<Bounds>,
+    },
+    Record {
+        fields: Vec<FieldDecl>,
+    },
+    Array {
+        elem: Type,
+        len: usize,
+    },
+    Enum {
+        variants: Vec<VariantDecl>,
+    },
+}
+
+#[derive(Debug)]
+pub(super) struct FieldDecl {
+    pub name: String,
+    pub ty: Type,
+}
+
+#[derive(Debug)]
+pub(super) struct VariantDecl {
+    pub name: String,
+    pub payload: Option<Type>,
 }
 
 #[derive(Debug)]
@@ -25,8 +54,25 @@ pub(super) struct Function {
     pub result: Type,
     pub requires: Vec<PredExpr>,
     pub ensures: Vec<PredExpr>,
-    pub lets: Vec<(Binding, Expr)>,
+    pub stmts: Vec<RawStmt>,
     pub result_expr: Expr,
+}
+
+#[derive(Debug)]
+pub(super) enum RawStmt {
+    Let {
+        binding: Binding,
+        value: Expr,
+    },
+    ForRange {
+        index: Binding,
+        start: Expr,
+        end: Expr,
+        acc: Binding,
+        init: Expr,
+        invariant: Option<PredExpr>,
+        step: Expr,
+    },
 }
 
 #[derive(Debug)]
@@ -113,6 +159,120 @@ pub(super) enum ExprKind {
         ty: Primitive,
         value: Box<Expr>,
     },
+    ArrayLit {
+        items: Vec<Expr>,
+    },
+    Index {
+        array: Box<Expr>,
+        index: Box<Expr>,
+    },
+    RecordLit {
+        ty: Qualified,
+        fields: Vec<(String, Expr)>,
+    },
+    Field {
+        record: Box<Expr>,
+        field: String,
+    },
+    Variant {
+        ty: Qualified,
+        variant: String,
+        payload: Option<Box<Expr>>,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArmDecl>,
+    },
+}
+
+#[derive(Debug)]
+pub(super) struct MatchArmDecl {
+    pub variant: String,
+    pub binding_name: Option<String>,
+    pub binding_ty: Option<Type>,
+    pub body: Expr,
+}
+
+pub(super) fn collect_function_local_names(function: &Function) -> Vec<&str> {
+    let mut names = Vec::new();
+    for stmt in &function.stmts {
+        match stmt {
+            RawStmt::Let { binding, value } => {
+                names.push(binding.name.as_str());
+                collect_expr_binding_names(value, &mut names);
+            }
+            RawStmt::ForRange {
+                index,
+                start,
+                end,
+                acc,
+                init,
+                step,
+                ..
+            } => {
+                names.push(index.name.as_str());
+                names.push(acc.name.as_str());
+                collect_expr_binding_names(start, &mut names);
+                collect_expr_binding_names(end, &mut names);
+                collect_expr_binding_names(init, &mut names);
+                collect_expr_binding_names(step, &mut names);
+            }
+        }
+    }
+    collect_expr_binding_names(&function.result_expr, &mut names);
+    names
+}
+
+fn collect_expr_binding_names<'a>(root: &'a Expr, out: &mut Vec<&'a str>) {
+    let mut stack = vec![root];
+    while let Some(expr) = stack.pop() {
+        match &expr.kind {
+            ExprKind::Read(_) | ExprKind::Int { .. } | ExprKind::Bool(_) | ExprKind::Unit => {}
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Index {
+                array: left,
+                index: right,
+            } => {
+                stack.push(right);
+                stack.push(left);
+            }
+            ExprKind::Call { args, .. } | ExprKind::ArrayLit { items: args } => {
+                for arg in args.iter().rev() {
+                    stack.push(arg);
+                }
+            }
+            ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                stack.push(else_branch);
+                stack.push(then_branch);
+                stack.push(condition);
+            }
+            ExprKind::Conversion { value, .. } | ExprKind::Field { record: value, .. } => {
+                stack.push(value);
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, val) in fields.iter().rev() {
+                    stack.push(val);
+                }
+            }
+            ExprKind::Variant {
+                payload: Some(p), ..
+            } => stack.push(p),
+            ExprKind::Variant { payload: None, .. } => {}
+            ExprKind::Match { scrutinee, arms } => {
+                for arm in arms.iter().rev() {
+                    if let Some(name) = &arm.binding_name {
+                        out.push(name.as_str());
+                    }
+                    stack.push(&arm.body);
+                }
+                stack.push(scrutinee);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +360,9 @@ impl<'a> Lexer<'a> {
                     Some(b"||") => "||",
                     Some(b"<=") => "<=",
                     Some(b">=") => ">=",
+                    Some(b"::") => "::",
+                    Some(b"..") => "..",
+                    Some(b"=>") => "=>",
                     _ => match first {
                         b';' => ";",
                         b'=' => "=",
@@ -207,6 +370,8 @@ impl<'a> Lexer<'a> {
                         b')' => ")",
                         b'{' => "{",
                         b'}' => "}",
+                        b'[' => "[",
+                        b']' => "]",
                         b':' => ":",
                         b',' => ",",
                         b'.' => ".",
@@ -258,7 +423,7 @@ pub(super) fn parse(source: &str) -> Result<Vec<Module>, Diagnostic> {
     Ok(modules)
 }
 
-pub(super) fn parse_body(source: &str) -> Result<(Vec<(Binding, Expr)>, Expr), Diagnostic> {
+pub(super) fn parse_body(source: &str) -> Result<(Vec<RawStmt>, Expr), Diagnostic> {
     let mut lexer = Lexer { source, offset: 0 };
     let current = lexer.next()?;
     let mut parser = Parser {
@@ -267,16 +432,9 @@ pub(super) fn parse_body(source: &str) -> Result<(Vec<(Binding, Expr)>, Expr), D
         budget: crate::MAX_JSON_BYTES,
     };
     let braced = parser.eat(TokenKind::Symbol("{"))?;
-    let mut lets = Vec::new();
-    while parser.eat(TokenKind::Word("let", false))? {
-        let binding = parser.binding()?;
-        parser.symbol("=")?;
-        let expr = parser.expr(1, 0, 1)?;
-        parser.symbol(";")?;
-        lets.push((binding, expr));
-    }
+    let stmts = parser.stmts()?;
     parser.word("return")?;
-    let result_expr = parser.expr(1, 0, 1)?;
+    let result_expr = parser.expr(1, 0, 1, true)?;
     parser.symbol(";")?;
     if braced {
         parser.symbol("}")?;
@@ -284,7 +442,7 @@ pub(super) fn parse_body(source: &str) -> Result<(Vec<(Binding, Expr)>, Expr), D
     if parser.current.kind != TokenKind::End {
         return Err(parser.error("unexpected trailing tokens in function body"));
     }
-    Ok((lets, result_expr))
+    Ok((stmts, result_expr))
 }
 
 pub(super) fn parse_pred_only(source: &str, allow_result: bool) -> Result<PredExpr, Diagnostic> {
@@ -410,14 +568,49 @@ impl<'a> Parser<'a> {
                 self.charge(35)?;
                 let name = self.name()?;
                 self.symbol("=")?;
-                let repr = self.primitive()?;
-                let bounds = if self.eat(TokenKind::Word("where", false))? {
-                    Some(self.bounds(repr)?)
+                let kind = if self.eat(TokenKind::Word("record", false))? {
+                    self.symbol("{")?;
+                    let fields = self.list("}", |p| {
+                        p.charge(20)?;
+                        let name = p.name()?;
+                        p.symbol(":")?;
+                        let ty = p.ty()?;
+                        Ok(FieldDecl { name, ty })
+                    })?;
+                    TypeKind::Record { fields }
+                } else if self.eat(TokenKind::Word("array", false))? {
+                    self.symbol("<")?;
+                    let elem = self.ty()?;
+                    self.symbol(",")?;
+                    let len = self.array_len()?;
+                    self.symbol(">")?;
+                    TypeKind::Array { elem, len }
+                } else if self.eat(TokenKind::Word("enum", false))? {
+                    self.symbol("{")?;
+                    let variants = self.list("}", |p| {
+                        p.charge(20)?;
+                        let name = p.name()?;
+                        let payload = if p.eat(TokenKind::Symbol("("))? {
+                            let ty = p.ty()?;
+                            p.symbol(")")?;
+                            Some(ty)
+                        } else {
+                            None
+                        };
+                        Ok(VariantDecl { name, payload })
+                    })?;
+                    TypeKind::Enum { variants }
                 } else {
-                    None
+                    let repr = self.primitive()?;
+                    let bounds = if self.eat(TokenKind::Word("where", false))? {
+                        Some(self.bounds(repr)?)
+                    } else {
+                        None
+                    };
+                    TypeKind::Scalar { repr, bounds }
                 };
                 self.symbol(";")?;
-                types.push(Alias { name, repr, bounds });
+                types.push(TypeDecl { name, kind });
             } else if self.eat(TokenKind::Word("fn", false))? {
                 functions.push(self.function()?);
             } else {
@@ -430,6 +623,20 @@ impl<'a> Parser<'a> {
             types,
             functions,
         })
+    }
+
+    fn array_len(&mut self) -> Result<usize, Diagnostic> {
+        let TokenKind::Number(number) = self.current.kind else {
+            return Err(self.error("expected unsuffixed positive integer array length"));
+        };
+        if number.len() > 10 || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(self.error("expected unsuffixed decimal array length"));
+        }
+        let len: usize = number
+            .parse()
+            .map_err(|_| self.error("invalid array length"))?;
+        self.bump()?;
+        Ok(len)
     }
 
     fn bounds(&mut self, repr: Primitive) -> Result<Bounds, Diagnostic> {
@@ -495,16 +702,9 @@ impl<'a> Parser<'a> {
             return Err(self.error("requires clauses must precede ensures clauses"));
         }
         self.symbol("{")?;
-        let mut lets = Vec::new();
-        while self.eat(TokenKind::Word("let", false))? {
-            let binding = self.binding()?;
-            self.symbol("=")?;
-            let expr = self.expr(1, 0, 1)?;
-            self.symbol(";")?;
-            lets.push((binding, expr));
-        }
+        let stmts = self.stmts()?;
         self.word("return")?;
-        let result_expr = self.expr(1, 0, 1)?;
+        let result_expr = self.expr(1, 0, 1, true)?;
         self.symbol(";")?;
         self.symbol("}")?;
         Ok(Function {
@@ -513,9 +713,53 @@ impl<'a> Parser<'a> {
             result,
             requires,
             ensures,
-            lets,
+            stmts,
             result_expr,
         })
+    }
+
+    fn stmts(&mut self) -> Result<Vec<RawStmt>, Diagnostic> {
+        let mut stmts = Vec::new();
+        loop {
+            if self.eat(TokenKind::Word("let", false))? {
+                let binding = self.binding()?;
+                self.symbol("=")?;
+                let value = self.expr(1, 0, 1, true)?;
+                self.symbol(";")?;
+                stmts.push(RawStmt::Let { binding, value });
+            } else if self.eat(TokenKind::Word("for", false))? {
+                self.charge(60)?;
+                let index = self.binding()?;
+                self.word("in")?;
+                let start = self.expr(1, 0, 1, true)?;
+                self.symbol("..")?;
+                let end = self.expr(1, 0, 1, true)?;
+                self.word("acc")?;
+                let acc = self.binding()?;
+                self.symbol("=")?;
+                let init = self.expr(1, 0, 1, false)?;
+                let invariant = if self.eat(TokenKind::Word("invariant", false))? {
+                    Some(self.pred(1, 0, 1, false)?)
+                } else {
+                    None
+                };
+                self.symbol("{")?;
+                let step = self.expr(1, 0, 1, true)?;
+                self.symbol("}")?;
+                stmts.push(RawStmt::ForRange {
+                    index,
+                    start,
+                    end,
+                    acc,
+                    init,
+                    invariant,
+                    step,
+                });
+            } else {
+                break;
+            }
+        }
+        Ok(stmts)
     }
 
     fn list<T>(
@@ -536,11 +780,20 @@ impl<'a> Parser<'a> {
         Ok(values)
     }
 
-    fn expr(&mut self, minimum: u8, nesting: usize, descent: usize) -> Result<Expr, Diagnostic> {
+    fn expr(
+        &mut self,
+        minimum: u8,
+        nesting: usize,
+        descent: usize,
+        allow_record_lit: bool,
+    ) -> Result<Expr, Diagnostic> {
         if nesting > MAX_PARSER_NESTING || descent > MAX_PARSER_NESTING + MAX_EXPRESSION_DEPTH {
             return Err(limit("parser nesting exceeds 64"));
         }
-        let mut left = self.atom(nesting, descent)?;
+        let mut left = self.atom(nesting, descent, allow_record_lit)?;
+        if matches!(self.current.kind, TokenKind::Symbol("[" | ".")) {
+            left = self.postfix_loop(left, nesting, descent)?;
+        }
         let mut non_associative = None;
         while let Some((op, precedence)) = operator(self.current.kind) {
             if precedence < minimum {
@@ -550,7 +803,7 @@ impl<'a> Parser<'a> {
                 return Err(self.error("comparison and equality chains require parentheses"));
             }
             self.bump()?;
-            let right = self.expr(precedence + 1, nesting, descent + 1)?;
+            let right = self.expr(precedence + 1, nesting, descent + 1, allow_record_lit)?;
             let height = left.height.max(right.height) + 1;
             check_height(height)?;
             self.charge(35)?;
@@ -571,54 +824,69 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
-    fn atom(&mut self, nesting: usize, descent: usize) -> Result<Expr, Diagnostic> {
+    #[inline(never)]
+    fn postfix_loop(
+        &mut self,
+        mut base: Expr,
+        nesting: usize,
+        descent: usize,
+    ) -> Result<Expr, Diagnostic> {
+        loop {
+            if self.eat(TokenKind::Symbol("["))? {
+                self.charge(25)?;
+                if nesting >= MAX_PARSER_NESTING {
+                    return Err(limit("parser nesting exceeds 64"));
+                }
+                let index = self.expr(1, nesting + 1, descent + 1, true)?;
+                self.symbol("]")?;
+                let height = base.height.max(index.height) + 1;
+                check_height(height)?;
+                base = Expr {
+                    kind: ExprKind::Index {
+                        array: Box::new(base),
+                        index: Box::new(index),
+                    },
+                    height,
+                };
+            } else if self.eat(TokenKind::Symbol("."))? {
+                self.charge(20)?;
+                let field = self.name()?;
+                let height = base.height + 1;
+                check_height(height)?;
+                base = Expr {
+                    kind: ExprKind::Field {
+                        record: Box::new(base),
+                        field,
+                    },
+                    height,
+                };
+            } else {
+                break;
+            }
+        }
+        Ok(base)
+    }
+
+    fn atom(
+        &mut self,
+        nesting: usize,
+        descent: usize,
+        allow_record_lit: bool,
+    ) -> Result<Expr, Diagnostic> {
         if self.eat(TokenKind::Word("if", false))? {
-            self.charge(40)?;
-            let condition = self.expr(1, nesting + 1, descent + 1)?;
-            self.symbol("{")?;
-            let then_branch = self.expr(1, nesting + 1, descent + 1)?;
-            self.symbol("}")?;
-            self.word("else")?;
-            self.symbol("{")?;
-            let else_branch = self.expr(1, nesting + 1, descent + 1)?;
-            self.symbol("}")?;
-            let height = condition
-                .height
-                .max(then_branch.height)
-                .max(else_branch.height)
-                + 1;
-            check_height(height)?;
-            return Ok(Expr {
-                kind: ExprKind::If {
-                    condition: Box::new(condition),
-                    then_branch: Box::new(then_branch),
-                    else_branch: Box::new(else_branch),
-                },
-                height,
-            });
+            return self.parse_if(nesting, descent);
+        }
+        if self.eat(TokenKind::Word("match", false))? {
+            return self.parse_match(nesting, descent);
         }
         if matches!(
             self.current.kind,
             TokenKind::Word("widen" | "convert", false)
         ) {
-            self.charge(25)?;
-            let widen = self.bump()? == TokenKind::Word("widen", false);
-            self.symbol("<")?;
-            let ty = self.primitive()?;
-            self.symbol(">")?;
-            self.symbol("(")?;
-            let value = self.expr(1, nesting + 1, descent + 1)?;
-            self.symbol(")")?;
-            let height = value.height + 1;
-            check_height(height)?;
-            return Ok(Expr {
-                kind: ExprKind::Conversion {
-                    widen,
-                    ty,
-                    value: Box::new(value),
-                },
-                height,
-            });
+            return self.parse_conversion(nesting, descent);
+        }
+        if self.eat(TokenKind::Symbol("["))? {
+            return self.parse_array_lit(nesting, descent);
         }
         if self.eat(TokenKind::Symbol("("))? {
             if self.eat(TokenKind::Symbol(")"))? {
@@ -628,7 +896,7 @@ impl<'a> Parser<'a> {
                     height: 1,
                 });
             }
-            let expr = self.expr(1, nesting + 1, descent + 1)?;
+            let expr = self.expr(1, nesting + 1, descent + 1, true)?;
             self.symbol(")")?;
             return Ok(expr);
         }
@@ -652,31 +920,237 @@ impl<'a> Parser<'a> {
                 height: 1,
             });
         }
-        let name = self.qualified()?;
-        if self.eat(TokenKind::Symbol("("))? {
-            self.charge(30)?;
-            if nesting >= MAX_PARSER_NESTING {
-                return Err(limit("parser nesting exceeds 64"));
-            }
-            let args = self.list(")", |parser| parser.expr(1, nesting + 1, descent + 1))?;
-            let height = args.iter().map(|arg| arg.height).max().unwrap_or(0) + 1;
-            check_height(height)?;
-            Ok(Expr {
-                kind: ExprKind::Call {
-                    function: name,
-                    args,
+        let first = self.name()?;
+        let (name, unqualified_first) = if self.eat(TokenKind::Symbol("."))? {
+            let second = self.name()?;
+            (
+                Qualified {
+                    module: Some(first),
+                    member: second,
                 },
-                height,
-            })
-        } else if name.module.is_none() {
+                None,
+            )
+        } else {
+            (
+                Qualified {
+                    module: None,
+                    member: first.clone(),
+                },
+                Some(first),
+            )
+        };
+        if self.eat(TokenKind::Symbol("("))? {
+            self.parse_call(name, nesting, descent)
+        } else if self.eat(TokenKind::Symbol("::"))? {
+            self.parse_variant(name, nesting, descent)
+        } else if allow_record_lit && self.eat(TokenKind::Symbol("{"))? {
+            self.parse_record_lit(name, nesting, descent)
+        } else if let Some(var) = unqualified_first {
             self.charge(12)?;
             Ok(Expr {
-                kind: ExprKind::Read(name.member),
+                kind: ExprKind::Read(var),
                 height: 1,
             })
         } else {
-            Err(self.error("qualified expression must be a call"))
+            self.charge(20)?;
+            Ok(Expr {
+                kind: ExprKind::Field {
+                    record: Box::new(Expr {
+                        kind: ExprKind::Read(name.module.expect("module")),
+                        height: 1,
+                    }),
+                    field: name.member,
+                },
+                height: 2,
+            })
         }
+    }
+
+    #[inline(never)]
+    fn parse_if(&mut self, nesting: usize, descent: usize) -> Result<Expr, Diagnostic> {
+        self.charge(40)?;
+        let condition = self.expr(1, nesting + 1, descent + 1, false)?;
+        self.symbol("{")?;
+        let then_branch = self.expr(1, nesting + 1, descent + 1, true)?;
+        self.symbol("}")?;
+        self.word("else")?;
+        self.symbol("{")?;
+        let else_branch = self.expr(1, nesting + 1, descent + 1, true)?;
+        self.symbol("}")?;
+        let height = condition
+            .height
+            .max(then_branch.height)
+            .max(else_branch.height)
+            + 1;
+        check_height(height)?;
+        Ok(Expr {
+            kind: ExprKind::If {
+                condition: Box::new(condition),
+                then_branch: Box::new(then_branch),
+                else_branch: Box::new(else_branch),
+            },
+            height,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_match(&mut self, nesting: usize, descent: usize) -> Result<Expr, Diagnostic> {
+        self.charge(40)?;
+        if nesting >= MAX_PARSER_NESTING {
+            return Err(limit("parser nesting exceeds 64"));
+        }
+        let scrutinee = self.expr(1, nesting + 1, descent + 1, false)?;
+        self.symbol("{")?;
+        let arms = self.list("}", |p| {
+            p.charge(25)?;
+            let variant = p.name()?;
+            let (binding_name, binding_ty) = if p.eat(TokenKind::Symbol("("))? {
+                let bname = p.name()?;
+                let bty = if p.eat(TokenKind::Symbol(":"))? {
+                    Some(p.ty()?)
+                } else {
+                    None
+                };
+                p.symbol(")")?;
+                (Some(bname), bty)
+            } else {
+                (None, None)
+            };
+            p.symbol("=>")?;
+            let body = p.expr(1, nesting + 1, descent + 1, true)?;
+            Ok(MatchArmDecl {
+                variant,
+                binding_name,
+                binding_ty,
+                body,
+            })
+        })?;
+        let height = scrutinee
+            .height
+            .max(arms.iter().map(|a| a.body.height).max().unwrap_or(0))
+            + 1;
+        check_height(height)?;
+        Ok(Expr {
+            kind: ExprKind::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+            },
+            height,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_conversion(&mut self, nesting: usize, descent: usize) -> Result<Expr, Diagnostic> {
+        self.charge(25)?;
+        let widen = self.bump()? == TokenKind::Word("widen", false);
+        self.symbol("<")?;
+        let ty = self.primitive()?;
+        self.symbol(">")?;
+        self.symbol("(")?;
+        let value = self.expr(1, nesting + 1, descent + 1, true)?;
+        self.symbol(")")?;
+        let height = value.height + 1;
+        check_height(height)?;
+        Ok(Expr {
+            kind: ExprKind::Conversion {
+                widen,
+                ty,
+                value: Box::new(value),
+            },
+            height,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_array_lit(&mut self, nesting: usize, descent: usize) -> Result<Expr, Diagnostic> {
+        self.charge(25)?;
+        if nesting >= MAX_PARSER_NESTING {
+            return Err(limit("parser nesting exceeds 64"));
+        }
+        let items = self.list("]", |p| p.expr(1, nesting + 1, descent + 1, true))?;
+        let height = items.iter().map(|item| item.height).max().unwrap_or(0) + 1;
+        check_height(height)?;
+        Ok(Expr {
+            kind: ExprKind::ArrayLit { items },
+            height,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_call(
+        &mut self,
+        function: Qualified,
+        nesting: usize,
+        descent: usize,
+    ) -> Result<Expr, Diagnostic> {
+        self.charge(30)?;
+        if nesting >= MAX_PARSER_NESTING {
+            return Err(limit("parser nesting exceeds 64"));
+        }
+        let args = self.list(")", |parser| parser.expr(1, nesting + 1, descent + 1, true))?;
+        let height = args.iter().map(|arg| arg.height).max().unwrap_or(0) + 1;
+        check_height(height)?;
+        Ok(Expr {
+            kind: ExprKind::Call { function, args },
+            height,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_variant(
+        &mut self,
+        ty: Qualified,
+        nesting: usize,
+        descent: usize,
+    ) -> Result<Expr, Diagnostic> {
+        self.charge(30)?;
+        let variant = self.name()?;
+        let payload = if self.eat(TokenKind::Symbol("("))? {
+            if nesting >= MAX_PARSER_NESTING {
+                return Err(limit("parser nesting exceeds 64"));
+            }
+            let expr = self.expr(1, nesting + 1, descent + 1, true)?;
+            self.symbol(")")?;
+            Some(Box::new(expr))
+        } else {
+            None
+        };
+        let height = payload.as_ref().map_or(0, |p| p.height) + 1;
+        check_height(height)?;
+        Ok(Expr {
+            kind: ExprKind::Variant {
+                ty,
+                variant,
+                payload,
+            },
+            height,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_record_lit(
+        &mut self,
+        ty: Qualified,
+        nesting: usize,
+        descent: usize,
+    ) -> Result<Expr, Diagnostic> {
+        self.charge(30)?;
+        if nesting >= MAX_PARSER_NESTING {
+            return Err(limit("parser nesting exceeds 64"));
+        }
+        let fields = self.list("}", |p| {
+            p.charge(20)?;
+            let field = p.name()?;
+            p.symbol(":")?;
+            let value = p.expr(1, nesting + 1, descent + 1, true)?;
+            Ok((field, value))
+        })?;
+        let height = fields.iter().map(|(_, v)| v.height).max().unwrap_or(0) + 1;
+        check_height(height)?;
+        Ok(Expr {
+            kind: ExprKind::RecordLit { ty, fields },
+            height,
+        })
     }
 
     fn int_literal(&mut self) -> Result<Option<(Option<Primitive>, String)>, Diagnostic> {

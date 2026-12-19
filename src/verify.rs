@@ -2,7 +2,7 @@
 
 use crate::evaluator::{execute, fits, Fault, Value, MAX_STEPS};
 use crate::model::*;
-use crate::smt::{find_function, resolve_primitive, solve_with_smtlib, status_from_smt_outcome};
+use crate::smt::{find_function, solve_with_smtlib, status_from_smt_outcome};
 use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -199,7 +199,7 @@ pub fn replay_counterexample(
     if counterexample.args.len() != function.params.len() {
         return Ok(false);
     }
-    for (param, &val) in function.params.iter().zip(&counterexample.args) {
+    for (param, val) in function.params.iter().zip(&counterexample.args) {
         if !value_satisfies_type(snapshot, &param.ty, val) {
             return Ok(false);
         }
@@ -208,7 +208,7 @@ pub fn replay_counterexample(
         .params
         .iter()
         .zip(&counterexample.args)
-        .map(|(p, &v)| (p.id.as_str(), v))
+        .map(|(p, v)| (p.id.as_str(), v.clone()))
         .collect();
 
     if let Some(expected_fault) = &counterexample.fault {
@@ -225,7 +225,7 @@ pub fn replay_counterexample(
         };
     }
 
-    if let Some(expected_val) = counterexample.observed {
+    if let Some(expected_val) = &counterexample.observed {
         for req in &function.requires {
             if eval_pred(req, &env, None) != Ok(Value::Bool(true)) {
                 return Ok(false);
@@ -234,12 +234,12 @@ pub fn replay_counterexample(
         let Ok(exec) = execute(snapshot, &function.id, &counterexample.args, MAX_STEPS) else {
             return Ok(false);
         };
-        if exec.value != expected_val {
+        if &exec.value != expected_val {
             return Ok(false);
         }
         for ens in &function.ensures {
             if matches!(
-                eval_pred(ens, &env, Some(exec.value)),
+                eval_pred(ens, &env, Some(exec.value.clone())),
                 Ok(Value::Bool(false))
             ) {
                 return Ok(true);
@@ -261,11 +261,36 @@ pub fn replay_counterexample(
         return Ok(false);
     };
     for ens in &function.ensures {
-        if eval_pred(ens, &env, Some(exec.value)).is_err() {
+        if eval_pred(ens, &env, Some(exec.value.clone())).is_err() {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+pub(crate) fn function_uses_l1(snapshot: &Snapshot, function: &Function) -> bool {
+    if function.schema == 4 {
+        return true;
+    }
+    let mut visited = std::collections::BTreeSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(function.id.clone());
+    while let Some(id) = queue.pop_front() {
+        if !visited.insert(id.clone()) {
+            continue;
+        }
+        if let Ok(func) = find_function(snapshot, &id) {
+            if func.schema == 4 {
+                return true;
+            }
+        }
+        for edge in snapshot.dependencies(&id) {
+            if edge.kind == EdgeKind::Call && !visited.contains(&edge.target) {
+                queue.push_back(edge.target);
+            }
+        }
+    }
+    false
 }
 
 pub fn verify_function(
@@ -281,23 +306,38 @@ pub fn verify_function(
         .to_owned();
     let assumptions = collect_assumptions(snapshot, function);
 
-    let mut results = match &options.solver {
-        SolverOption::BuiltInOnly => verify_builtin(snapshot, function, &specs, options),
-        SolverOption::SmtLib(path) => verify_with_solver(snapshot, function, &specs, path, options),
-        SolverOption::Auto => {
-            let mut results = verify_builtin(snapshot, function, &specs, options);
-            if results.iter().any(|r| r.status == Status::Unknown) {
-                if let Some(z3_path) = find_z3_in_path() {
-                    let smt_results =
-                        verify_with_solver(snapshot, function, &specs, &z3_path, options);
-                    for (builtin, smt) in results.iter_mut().zip(smt_results) {
-                        if builtin.status == Status::Unknown && smt.status != Status::Unknown {
-                            *builtin = smt;
+    let mut results = if function_uses_l1(snapshot, function) {
+        specs
+            .iter()
+            .map(|_| ObligationResult {
+                status: Status::Unknown,
+                vacuous: false,
+                verifier: "verent-exact:1".into(),
+                counterexample: None,
+                detail: "L1 composite types and bounded loops are not yet formally proved by verent-exact:1".into(),
+            })
+            .collect()
+    } else {
+        match &options.solver {
+            SolverOption::BuiltInOnly => verify_builtin(snapshot, function, &specs, options),
+            SolverOption::SmtLib(path) => {
+                verify_with_solver(snapshot, function, &specs, path, options)
+            }
+            SolverOption::Auto => {
+                let mut results = verify_builtin(snapshot, function, &specs, options);
+                if results.iter().any(|r| r.status == Status::Unknown) {
+                    if let Some(z3_path) = find_z3_in_path() {
+                        let smt_results =
+                            verify_with_solver(snapshot, function, &specs, &z3_path, options);
+                        for (builtin, smt) in results.iter_mut().zip(smt_results) {
+                            if builtin.status == Status::Unknown && smt.status != Status::Unknown {
+                                *builtin = smt;
+                            }
                         }
                     }
                 }
+                results
             }
-            results
         }
     };
 
@@ -427,11 +467,11 @@ fn replay_smt_counterexample(
         .params
         .iter()
         .zip(args)
-        .map(|(p, &v)| (p.id.as_str(), v))
+        .map(|(p, v)| (p.id.as_str(), v.clone()))
         .collect();
 
     // Ensure parameter refinements are satisfied.
-    for (param, &val) in function.params.iter().zip(args) {
+    for (param, val) in function.params.iter().zip(args) {
         if !value_satisfies_type(snapshot, &param.ty, val) {
             return None;
         }
@@ -472,7 +512,7 @@ fn replay_smt_counterexample(
                 let Ok(exec) = execute(snapshot, &function.id, args, MAX_STEPS) else {
                     return None;
                 };
-                if eval_pred(&function.ensures[idx], &env, Some(exec.value)).is_err() {
+                if eval_pred(&function.ensures[idx], &env, Some(exec.value.clone())).is_err() {
                     let ce = Counterexample {
                         function: function.id.clone(),
                         args: args.to_vec(),
@@ -528,7 +568,9 @@ fn replay_smt_counterexample(
             let Ok(exec) = execute(snapshot, &function.id, args, MAX_STEPS) else {
                 return None;
             };
-            if eval_pred(&function.ensures[idx], &env, Some(exec.value)) == Ok(Value::Bool(false)) {
+            if eval_pred(&function.ensures[idx], &env, Some(exec.value.clone()))
+                == Ok(Value::Bool(false))
+            {
                 let ce = Counterexample {
                     function: function.id.clone(),
                     args: args.to_vec(),
@@ -593,10 +635,10 @@ impl ParamDomain {
         }
     }
 
-    fn next(&self, current: Value) -> Option<Value> {
+    fn next(&self, current: &Value) -> Option<Value> {
         match (self, current) {
             (Self::Int { ty, max, .. }, Value::Int { value, .. }) => {
-                if value < *max {
+                if value < max {
                     Some(Value::Int {
                         ty: *ty,
                         value: value + 1,
@@ -681,7 +723,7 @@ fn verify_exact(
             .params
             .iter()
             .zip(&args)
-            .map(|(p, &v)| (p.id.as_str(), v))
+            .map(|(p, v)| (p.id.as_str(), v.clone()))
             .collect();
 
         let mut all_req_true = true;
@@ -733,14 +775,14 @@ fn verify_exact(
                         safety_unconfirmed_callee_req = true;
                     }
                     for (i, ens) in function.ensures.iter().enumerate() {
-                        match eval_pred(ens, &env, Some(exec.value)) {
+                        match eval_pred(ens, &env, Some(exec.value.clone())) {
                             Ok(Value::Bool(true)) => {}
                             Ok(Value::Bool(false)) => {
                                 if ens_ce[i].is_none() {
                                     ens_ce[i] = Some(Counterexample {
                                         function: function.id.clone(),
                                         args: args.clone(),
-                                        observed: Some(exec.value),
+                                        observed: Some(exec.value.clone()),
                                         fault: None,
                                         expected: format!("ensures[{i}] holds"),
                                         replayed: true,
@@ -917,7 +959,7 @@ fn timeout_result(verifier: &str, timeout_ms: u64) -> ObligationResult {
 
 fn advance_tuple(domains: &[ParamDomain], args: &mut [Value]) -> bool {
     for (domain, val) in domains.iter().zip(args.iter_mut()).rev() {
-        if let Some(next) = domain.next(*val) {
+        if let Some(next) = domain.next(val) {
             *val = next;
             return true;
         }
@@ -945,11 +987,11 @@ fn check_callees_requires_at_runtime(
     args: &[Value],
 ) -> bool {
     let mut locals = BTreeMap::new();
-    for (p, &v) in function.params.iter().zip(args) {
-        locals.insert(p.id.as_str(), v);
+    for (p, v) in function.params.iter().zip(args) {
+        locals.insert(p.id.as_str(), v.clone());
     }
     for req in &function.requires {
-        let env: Vec<(&str, Value)> = locals.iter().map(|(&k, &v)| (k, v)).collect();
+        let env: Vec<(&str, Value)> = locals.iter().map(|(&k, v)| (k, v.clone())).collect();
         if eval_pred(req, &env, None) != Ok(Value::Bool(true)) {
             return false;
         }
@@ -962,6 +1004,7 @@ fn check_callees_requires_at_runtime(
                 };
                 locals.insert(binding.id.as_str(), v);
             }
+            Stmt::ForRange { .. } => return false,
             Stmt::Return(expr) => {
                 return eval_expr_with_callee_check(snapshot, expr, &locals).is_ok();
             }
@@ -976,7 +1019,7 @@ fn eval_expr_with_callee_check(
     locals: &BTreeMap<&str, Value>,
 ) -> Result<Value, ()> {
     match expr {
-        Expr::Read(id) => Ok(locals[id.as_str()]),
+        Expr::Read(id) => Ok(locals[id.as_str()].clone()),
         Expr::Int { ty, value } => Ok(Value::Int {
             ty: *ty,
             value: value.parse().expect("validated literal"),
@@ -1032,29 +1075,101 @@ fn eval_expr_with_callee_check(
             let exec = execute(snapshot, callee_id, &arg_vals, MAX_STEPS).map_err(|_| ())?;
             Ok(exec.value)
         }
+        Expr::ArrayLit { .. }
+        | Expr::Index { .. }
+        | Expr::RecordLit { .. }
+        | Expr::Field { .. }
+        | Expr::Variant { .. }
+        | Expr::Match { .. } => Err(()),
     }
 }
 
-fn value_satisfies_type(snapshot: &Snapshot, ty: &TypeRef, value: Value) -> bool {
-    let prim = resolve_primitive(snapshot, ty);
-    match (prim, value) {
-        (Primitive::Bool, Value::Bool(_)) | (Primitive::Unit, Value::Unit) => true,
-        (p, Value::Int { ty: vty, value: v }) if p == vty && fits(p, v) => {
-            if let TypeRef::Named(tid) = ty {
+fn value_satisfies_type(snapshot: &Snapshot, ty: &TypeRef, value: &Value) -> bool {
+    let mut stack = vec![(ty, value)];
+    while let Some((cur_ty, cur_val)) = stack.pop() {
+        match cur_ty {
+            TypeRef::Primitive(prim) => match (prim, cur_val) {
+                (Primitive::Bool, Value::Bool(_)) | (Primitive::Unit, Value::Unit) => {}
+                (p, Value::Int { ty: vty, value: v }) if p == vty && fits(*p, *v) => {}
+                _ => return false,
+            },
+            TypeRef::Named(tid) => {
                 let types = &snapshot.program().types;
                 let idx = types
                     .binary_search_by(|t| t.id.as_str().cmp(tid))
                     .expect("validated type");
-                if let Some(bounds) = &types[idx].bounds {
-                    let min: i128 = bounds.min.parse().expect("validated min");
-                    let max: i128 = bounds.max.parse().expect("validated max");
-                    return (min..=max).contains(&v);
+                let td = &types[idx];
+                if let Some(l1) = &td.l1 {
+                    match (l1, cur_val) {
+                        (L1Type::Array { elem, len }, Value::Array(items))
+                            if items.len() == *len =>
+                        {
+                            for item in items {
+                                stack.push((elem, item));
+                            }
+                        }
+                        (
+                            L1Type::Record { fields: def_fields },
+                            Value::Record {
+                                ty: val_ty,
+                                fields: val_fields,
+                            },
+                        ) if val_ty == tid && val_fields.len() == def_fields.len() => {
+                            for fdef in def_fields {
+                                let Some((_, fv)) =
+                                    val_fields.iter().find(|(k, _)| k == &fdef.name)
+                                else {
+                                    return false;
+                                };
+                                stack.push((&fdef.ty, fv));
+                            }
+                        }
+                        (
+                            L1Type::Enum { variants },
+                            Value::Variant {
+                                ty: val_ty,
+                                variant,
+                                payload,
+                            },
+                        ) if val_ty == tid => {
+                            let Some(vdef) = variants.iter().find(|v| &v.name == variant) else {
+                                return false;
+                            };
+                            match (&vdef.payload, payload) {
+                                (Some(pt), Some(pv)) => stack.push((pt, pv)),
+                                (None, None) => {}
+                                _ => return false,
+                            }
+                        }
+                        _ => return false,
+                    }
+                } else {
+                    match (td.repr, cur_val) {
+                        (Primitive::Bool, Value::Bool(_)) | (Primitive::Unit, Value::Unit) => {}
+                        (p, Value::Int { ty: vty, value: v }) if p == *vty && fits(p, *v) => {
+                            if let Some(bounds) = &td.bounds {
+                                let min: i128 = bounds.min.parse().expect("validated min");
+                                let max: i128 = bounds.max.parse().expect("validated max");
+                                if !(min..=max).contains(v) {
+                                    return false;
+                                }
+                            }
+                        }
+                        _ => return false,
+                    }
                 }
             }
-            true
         }
-        _ => false,
     }
+    true
+}
+
+pub(crate) fn eval_pred_with_locals(
+    pred: &Pred,
+    locals: &BTreeMap<&str, Value>,
+) -> Result<Value, String> {
+    let params: Vec<(&str, Value)> = locals.iter().map(|(&k, v)| (k, v.clone())).collect();
+    eval_pred(pred, &params, None)
 }
 
 pub(crate) fn eval_pred(
@@ -1067,7 +1182,8 @@ pub(crate) fn eval_pred(
             .iter()
             .find(|(pid, _)| pid == id)
             .expect("validated parameter")
-            .1),
+            .1
+            .clone()),
         Pred::Result => Ok(result.expect("validated result in ensures")),
         Pred::Int { ty, value } => Ok(Value::Int {
             ty: *ty,
@@ -1082,7 +1198,7 @@ pub(crate) fn eval_pred(
             Ok(Value::Bool(!b))
         }
         Pred::Implies { left, right } => {
-            let Value::Bool(lv) = eval_pred(left, params, result)? else {
+            let Value::Bool(lv) = eval_pred(left, params, result.clone())? else {
                 unreachable!("validated bool")
             };
             if !lv {
@@ -1092,7 +1208,7 @@ pub(crate) fn eval_pred(
             }
         }
         Pred::Binary { op, left, right } => {
-            let lv = eval_pred(left, params, result)?;
+            let lv = eval_pred(left, params, result.clone())?;
             if *op == Op::And && lv == Value::Bool(false) {
                 return Ok(Value::Bool(false));
             }
@@ -1513,7 +1629,7 @@ fn find_sample_witness(function: &Function, state: &AbsState) -> bool {
             .params
             .iter()
             .zip(&args)
-            .map(|(p, &v)| (p.id.as_str(), v))
+            .map(|(p, v)| (p.id.as_str(), v.clone()))
             .collect();
         if function
             .requires
@@ -1565,6 +1681,7 @@ fn eval_body_abs(
                 all_safe &= in_bounds;
                 state.vars.insert(binding.id.clone(), checked);
             }
+            Stmt::ForRange { .. } => return (AbsVal::Unit, false),
             Stmt::Return(expr) => {
                 let (val, safe) = eval_expr_abs(snapshot, &state, expr, depth);
                 all_safe &= safe;
@@ -1848,6 +1965,12 @@ fn eval_expr_abs(
             let (res_val, body_safe) = eval_body_abs(snapshot, callee, &callee_state, depth + 1);
             (res_val, args_safe && body_safe)
         }
+        Expr::ArrayLit { .. }
+        | Expr::Index { .. }
+        | Expr::RecordLit { .. }
+        | Expr::Field { .. }
+        | Expr::Variant { .. }
+        | Expr::Match { .. } => (AbsVal::Unit, false),
     }
 }
 

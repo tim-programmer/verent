@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "task": "W5",
+  "module": "energy",
+  "brief": "Accumulate u32 energy counters with both an enum-typed checked overflow result (Total | Overflow) and an explicit saturating policy at u32::MAX.",
+  "source": "examples/w5_energy.vrn",
+  "manifest": "examples/w5_energy.manifest.json",
+  "oracle": {
+    "functions": ["accumulate_checked", "accumulate_saturating", "is_overflow"],
+    "cases": [
+      {"args": [100, 50], "accumulate_saturating": 150, "is_overflow": false},
+      {"args": [4294967295, 0], "accumulate_saturating": 4294967295, "is_overflow": false},
+      {"args": [0, 4294967295], "accumulate_saturating": 4294967295, "is_overflow": false},
+      {"args": [4294967290, 5], "accumulate_saturating": 4294967295, "is_overflow": false},
+      {"args": [4294967290, 6], "accumulate_saturating": 4294967295, "is_overflow": true},
+      {"args": [4294967295, 1], "accumulate_saturating": 4294967295, "is_overflow": true}
+    ],
+    "no_overflow_fault": true
+  }
+}

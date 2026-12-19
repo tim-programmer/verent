@@ -189,9 +189,23 @@ fn check_wire_depth(wire: &Value) -> Result<(), Diagnostic> {
                 // expression nesting site, irrespective of other wire shapes.
                 let depth = depth
                     + usize::from(
-                        ["binary", "call", "if", "widen", "convert", "not", "implies"]
-                            .iter()
-                            .any(|&key| fields.contains_key(key)),
+                        [
+                            "binary",
+                            "call",
+                            "if",
+                            "widen",
+                            "convert",
+                            "not",
+                            "implies",
+                            "array_lit",
+                            "index",
+                            "record_lit",
+                            "field",
+                            "variant",
+                            "match",
+                        ]
+                        .iter()
+                        .any(|&key| fields.contains_key(key)),
                     );
                 if depth > MAX_EXPRESSION_DEPTH {
                     return Err(resource_limit("expression nesting exceeds 32 nodes"));
@@ -240,6 +254,59 @@ fn pred_over_depth(pred: &Pred) -> bool {
     false
 }
 
+fn expr_over_depth(root: &Expr) -> bool {
+    let mut stack = vec![(root, 1)];
+    while let Some((expr, depth)) = stack.pop() {
+        if depth > MAX_EXPRESSION_DEPTH {
+            return true;
+        }
+        match expr {
+            Expr::Binary { left, right, .. } => {
+                stack.push((left, depth + 1));
+                stack.push((right, depth + 1));
+            }
+            Expr::Call { args, .. } => stack.extend(args.iter().map(|arg| (arg, depth + 1))),
+            Expr::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                stack.push((condition, depth + 1));
+                stack.push((then_branch, depth + 1));
+                stack.push((else_branch, depth + 1));
+            }
+            Expr::Widen { value, .. } | Expr::Convert { value, .. } => {
+                stack.push((value, depth + 1))
+            }
+            Expr::ArrayLit { items, .. } => {
+                stack.extend(items.iter().map(|item| (item, depth + 1)))
+            }
+            Expr::Index { array, index } => {
+                stack.push((array, depth + 1));
+                stack.push((index, depth + 1));
+            }
+            Expr::RecordLit { fields, .. } => {
+                stack.extend(fields.iter().map(|f| (&f.value, depth + 1)))
+            }
+            Expr::Field { record, .. } => stack.push((record, depth + 1)),
+            Expr::Variant {
+                payload: Some(payload),
+                ..
+            } => stack.push((payload, depth + 1)),
+            Expr::Match { scrutinee, arms } => {
+                stack.push((scrutinee, depth + 1));
+                stack.extend(arms.iter().map(|arm| (arm.body.as_ref(), depth + 1)));
+            }
+            Expr::Read(_)
+            | Expr::Int { .. }
+            | Expr::Bool(_)
+            | Expr::Unit
+            | Expr::Variant { payload: None, .. } => {}
+        }
+    }
+    false
+}
+
 fn over_depth(program: &Program) -> Option<String> {
     for function in &program.functions {
         if function.requires.iter().any(pred_over_depth)
@@ -247,38 +314,26 @@ fn over_depth(program: &Program) -> Option<String> {
         {
             return Some(function.id.clone());
         }
-        let mut stack = Vec::new();
         for stmt in &function.body {
-            let expr = match stmt {
-                Stmt::Let { value, .. } | Stmt::Return(value) => value,
+            let over = match stmt {
+                Stmt::Let { value, .. } | Stmt::Return(value) => expr_over_depth(value),
+                Stmt::ForRange {
+                    start,
+                    end,
+                    init,
+                    invariant,
+                    step,
+                    ..
+                } => {
+                    expr_over_depth(start)
+                        || expr_over_depth(end)
+                        || expr_over_depth(init)
+                        || expr_over_depth(step)
+                        || invariant.as_ref().is_some_and(pred_over_depth)
+                }
             };
-            stack.push((expr, 1));
-            while let Some((expr, depth)) = stack.pop() {
-                if depth > MAX_EXPRESSION_DEPTH {
-                    return Some(function.id.clone());
-                }
-                match expr {
-                    Expr::Binary { left, right, .. } => {
-                        stack.push((left, depth + 1));
-                        stack.push((right, depth + 1));
-                    }
-                    Expr::Call { args, .. } => {
-                        stack.extend(args.iter().map(|arg| (arg, depth + 1)))
-                    }
-                    Expr::If {
-                        condition,
-                        then_branch,
-                        else_branch,
-                    } => {
-                        stack.push((condition, depth + 1));
-                        stack.push((then_branch, depth + 1));
-                        stack.push((else_branch, depth + 1));
-                    }
-                    Expr::Widen { value, .. } | Expr::Convert { value, .. } => {
-                        stack.push((value, depth + 1))
-                    }
-                    _ => {}
-                }
+            if over {
+                return Some(function.id.clone());
             }
         }
     }
@@ -306,9 +361,25 @@ fn drain_expressions(program: &mut Program) {
         drain_preds(std::mem::take(&mut function.requires));
         drain_preds(std::mem::take(&mut function.ensures));
         for stmt in std::mem::take(&mut function.body) {
-            stack.push(match stmt {
-                Stmt::Let { value, .. } | Stmt::Return(value) => value,
-            });
+            match stmt {
+                Stmt::Let { value, .. } | Stmt::Return(value) => stack.push(value),
+                Stmt::ForRange {
+                    start,
+                    end,
+                    init,
+                    invariant,
+                    step,
+                    ..
+                } => {
+                    stack.push(start);
+                    stack.push(end);
+                    stack.push(init);
+                    stack.push(step);
+                    if let Some(inv) = invariant {
+                        drain_preds(vec![inv]);
+                    }
+                }
+            }
             while let Some(expr) = stack.pop() {
                 match expr {
                     Expr::Binary { left, right, .. } => {
@@ -326,7 +397,28 @@ fn drain_expressions(program: &mut Program) {
                         stack.push(*else_branch);
                     }
                     Expr::Widen { value, .. } | Expr::Convert { value, .. } => stack.push(*value),
-                    _ => {}
+                    Expr::ArrayLit { items, .. } => stack.extend(items),
+                    Expr::Index { array, index } => {
+                        stack.push(*array);
+                        stack.push(*index);
+                    }
+                    Expr::RecordLit { fields, .. } => {
+                        stack.extend(fields.into_iter().map(|f| f.value));
+                    }
+                    Expr::Field { record, .. } => stack.push(*record),
+                    Expr::Variant {
+                        payload: Some(payload),
+                        ..
+                    } => stack.push(*payload),
+                    Expr::Match { scrutinee, arms } => {
+                        stack.push(*scrutinee);
+                        stack.extend(arms.into_iter().map(|arm| *arm.body));
+                    }
+                    Expr::Read(_)
+                    | Expr::Int { .. }
+                    | Expr::Bool(_)
+                    | Expr::Unit
+                    | Expr::Variant { payload: None, .. } => {}
                 }
             }
         }

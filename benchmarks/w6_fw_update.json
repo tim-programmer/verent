@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "task": "W6",
+  "module": "fw_update",
+  "brief": "Model a firmware-update state machine using algebraic enums and exhaustive nested match transitions, plus a numeric step_code wrapper over all 25 (state, event) pairs.",
+  "source": "examples/w6_fw_update.vrn",
+  "manifest": "examples/w6_fw_update.manifest.json",
+  "oracle": {
+    "functions": ["step", "step_code"],
+    "states": ["Idle", "Downloaded", "Verified", "Applied", "Failed"],
+    "events": ["Download", "VerifyOk", "VerifyFail", "Apply", "Reset"],
+    "legal_transitions": [
+      {"state": 0, "event": 0, "next": 1},
+      {"state": 1, "event": 1, "next": 2},
+      {"state": 1, "event": 2, "next": 4},
+      {"state": 2, "event": 3, "next": 3},
+      {"state": 4, "event": 4, "next": 0}
+    ],
+    "illegal_transition_code": 255,
+    "domain": "all 25 (state_id, event_id) pairs in 0..=4 x 0..=4 plus out-of-range code rejection (255)"
+  }
+}

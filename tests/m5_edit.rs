@@ -102,6 +102,7 @@ fn all_edit_ops_work_and_auto_adjust_schemas_across_1_2_3() {
                     min: "0".into(),
                     max: "100".into(),
                 }),
+                l1: None,
             },
             EditOp::CreateFunction {
                 id: "fn_zero".into(),

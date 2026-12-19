@@ -1,0 +1,17 @@
+module fw_update;
+
+type FwEvent = enum { Download, VerifyOk, VerifyFail, Apply, Reset };
+
+type FwState = enum { Idle, Downloaded, Verified, Applied, Failed };
+
+type TransitionResult = enum { Next(FwState), InvalidTransition };
+
+fn step(state: FwState, event: FwEvent) -> TransitionResult {
+    return match state { Idle => match event { Download => TransitionResult::Next(FwState::Downloaded), VerifyOk => TransitionResult::InvalidTransition, VerifyFail => TransitionResult::InvalidTransition, Apply => TransitionResult::InvalidTransition, Reset => TransitionResult::InvalidTransition }, Downloaded => match event { Download => TransitionResult::InvalidTransition, VerifyOk => TransitionResult::Next(FwState::Verified), VerifyFail => TransitionResult::Next(FwState::Failed), Apply => TransitionResult::InvalidTransition, Reset => TransitionResult::InvalidTransition }, Verified => match event { Download => TransitionResult::InvalidTransition, VerifyOk => TransitionResult::InvalidTransition, VerifyFail => TransitionResult::InvalidTransition, Apply => TransitionResult::Next(FwState::Applied), Reset => TransitionResult::InvalidTransition }, Applied => match event { Download => TransitionResult::InvalidTransition, VerifyOk => TransitionResult::InvalidTransition, VerifyFail => TransitionResult::InvalidTransition, Apply => TransitionResult::InvalidTransition, Reset => TransitionResult::InvalidTransition }, Failed => match event { Download => TransitionResult::InvalidTransition, VerifyOk => TransitionResult::InvalidTransition, VerifyFail => TransitionResult::InvalidTransition, Apply => TransitionResult::InvalidTransition, Reset => TransitionResult::Next(FwState::Idle) } };
+}
+
+fn step_code(state_id: u8, event_id: u8) -> u8 {
+    let state: FwState = if state_id == 0u8 { FwState::Idle } else { if state_id == 1u8 { FwState::Downloaded } else { if state_id == 2u8 { FwState::Verified } else { if state_id == 3u8 { FwState::Applied } else { FwState::Failed } } } };
+    let event: FwEvent = if event_id == 0u8 { FwEvent::Download } else { if event_id == 1u8 { FwEvent::VerifyOk } else { if event_id == 2u8 { FwEvent::VerifyFail } else { if event_id == 3u8 { FwEvent::Apply } else { FwEvent::Reset } } } };
+    return if (4u8 < state_id) || (4u8 < event_id) { 255u8 } else { match step(state, event) { Next(next_state) => match next_state { Idle => 0u8, Downloaded => 1u8, Verified => 2u8, Applied => 3u8, Failed => 4u8 }, InvalidTransition => 255u8 } };
+}

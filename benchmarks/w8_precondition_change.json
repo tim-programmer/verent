@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "task": "W8",
+  "brief": "Public precondition change and caller repair workflow: tighten a callee requires clause, verify impact/approval governance, fail closed when an un-repaired caller violates the tightened precondition, then repair the caller and commit cleanly.",
+  "oracle": {
+    "workflow": [
+      "Tighten callee requires (for example sample >= 100u16 on a protected entity)",
+      "Verify impact report flags contract_changed on callee and call-impacted obligations on caller",
+      "Strict transaction without owner approval fails with approval_required; self-approval fails with self_approval_forbidden",
+      "With separate owner approval, un-repaired caller fails safety verification on callee requires violation",
+      "Repair caller to guard or clamp inputs before calling callee, re-validate with separate owner approval, and commit"
+    ],
+    "required_gates": {
+      "requires_separate_owner_approval": true,
+      "caller_violation_blocks_strict_commit": true,
+      "repaired_caller_verifies": true
+    }
+  }
+}

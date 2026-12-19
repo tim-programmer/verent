@@ -36,7 +36,7 @@ The historical [§10 plan](AI_NATIVE_LANGUAGE_SPEC_v0.1.md#10-milestone-plan) de
 
 ## M8 · Practical language subset
 
-**Conditional on M7 evidence.** Extend the validated trial with L1 arrays, records, Option/Result, exhaustive matching, bounded loops, invariants and expanded workloads. Require W3–W6 and W8–W9 under supported features and rejection or explicit UNKNOWN for bounds and state violations.
+**Accepted 2026-12-19.** Depends on M7 authorization. Extend the validated trial with L1 arrays, records, Option/Result, exhaustive matching, bounded loops, invariants and expanded workloads. Require W3–W6 and W8–W9 under supported features and rejection or explicit UNKNOWN for bounds and state violations. [M8 evidence](STATUS.md#11-m8-evidence) records schema 4 L1 types/expressions/`for_range`, honest `UNKNOWN` verifier/SMT guards, W3–W6 byte-for-byte round trips, W8/W9 governance & persistence workflows and all 225 tests passing in both debug and release.
 
 ## M9 · Systems and embedded pilot
 

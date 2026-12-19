@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "task": "W4",
+  "module": "window",
+  "brief": "Sum and average a 4-sample u16 sliding window array using a bounded for_range loop with an explicit inductive invariant, plus bounds-checked indexing.",
+  "source": "examples/w4_window.vrn",
+  "manifest": "examples/w4_window.manifest.json",
+  "oracle": {
+    "functions": ["window_sum", "window_avg", "window_get"],
+    "cases": [
+      {"args": [0, 0, 0, 0], "window_sum": 0, "window_avg": 0},
+      {"args": [10, 20, 30, 40], "window_sum": 100, "window_avg": 25},
+      {"args": [65535, 65535, 65535, 65535], "window_sum": 262140, "window_avg": 65535}
+    ],
+    "indexing": {
+      "in_bounds": {"args": [10, 20, 30, 40, 2], "window_get": 30},
+      "out_of_bounds": {"args": [10, 20, 30, 40, 4], "fault": "out_of_bounds"}
+    },
+    "invariant_holds": "total <= 262140u32",
+    "verifier_status": "UNKNOWN"
+  }
+}

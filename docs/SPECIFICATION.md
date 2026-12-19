@@ -529,3 +529,78 @@ verent bench summarize RUNS.jsonl [--out-report PATH]
 6. Reproducible raw JSONL (`reports/m7_raw.jsonl`) and honest report (`reports/m7_report.md`) published with explicit `scripted-reference-workflow` labeling, failure-mode discussion, and an explicit proceed/redesign/stop decision.
 7. `verent bench run` and `verent bench summarize` CLI tests pass (including JSONL round-trip).
 8. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. Stop after M7; M8 requires explicit approval and review of live-LLM evidence.
+
+## 16. Practical language subset L1 (M8)
+
+### 16.1 Additive schema 4 representation
+
+Extending D015/D020 per D033, all schema 1, 2 and 3 records retain their exact bytes and hashes. A `TypeDef` with `l1: Some(_)` has record schema 4 (requires `repr: unit`, `bounds: None`; omitted when `None`). A `Function` whose body uses any L1 expression or `for_range` statement, or whose signature references a schema-4 L1 type, has record schema 4. Root `Program.schema` is the maximum record schema across all top-level entities (`1..=4`). Hash domains use the record's own schema (`verent:type:4\0`, `verent:function:4\0`, `verent:snapshot:4\0`).
+
+```text
+TypeDef   += l1:L1Type   // omitted when absent; requires repr:unit and bounds:null/absent
+L1Type     = record({fields:[FieldDef]})
+           | array({elem:TypeRef, len:Integer})
+           | enum({variants:[VariantDef]})
+FieldDef   = {name:Name, ty:TypeRef}
+VariantDef = {name:Name, payload:TypeRef?}   // omitted when null
+
+Expr      += array_lit({elem_ty:TypeRef, items:[Expr]})
+           | index({array:Expr, index:Expr})
+           | record_lit({ty:Id, fields:[FieldInit]})
+           | field({record:Expr, field:Name})
+           | variant({ty:Id, variant:Name, payload:Expr?})
+           | match({scrutinee:Expr, arms:[MatchArm]})
+FieldInit  = {field:Name, value:Expr}
+MatchArm   = {variant:Name, binding:Binding?, body:Expr}
+
+Stmt      += for_range({index:Binding, start:Expr, end:Expr, acc:Binding, init:Expr, invariant:Pred?, step:Expr})
+```
+
+Validation rules:
+- `record`: non-empty `fields`, unique valid field names, resolved field types.
+- `array`: `1 <= len <= 256` (`MAX_ARRAY_LEN`), resolved `elem` type.
+- `enum`: non-empty `variants`, unique valid variant names, optional resolved payload type (unifies `Option<T>`, `Result<T, E>` and state-machine enums).
+- `array_lit`: exact length `>= 1` (or matching expected type), every item matches `elem_ty` (underlying primitive or same named L1 type ID).
+- `index`: `array` has an `array` type; `index` has an integer primitive type. Bounds `0 <= idx < len` are checked dynamically (fault `out_of_bounds`).
+- `record_lit`: `ty` resolves to an accessible `record` type; exact field set with no missing, duplicate, or unknown fields; each value matches field type.
+- `field`: `record` has a `record` type containing `field`.
+- `variant`: `ty` resolves to an accessible `enum` type containing `variant`; payload presence matches `VariantDef.payload` and type.
+- `match`: `scrutinee` has an `enum` type; `arms` MUST be **exhaustive** (cover every variant exactly once — reject missing, duplicate, or unknown variants); `binding` presence matches variant payload; all arm bodies share the same result type.
+- `for_range`: `index` and `start`/`end` share an integer primitive type; `acc` and `init`/`step` share the same type; `index` and `acc` IDs are unique local bindings; `step` sees prior locals + `index` + `acc`; optional `invariant` is a `bool` `Pred` seeing `index`, `acc` and function params (NO `result`; referenced via `Pred::Param(id)`). Cap iterations at `MAX_LOOP_ITERS = 1_024` (fault `loop_limit` if `end - start > 1024` or `start > end`).
+- Dependency edges: `TypeUse` includes L1 types referenced in `array_lit`, `record_lit`, `variant`, and `for_range` bindings; `match` arms contribute edges from every arm.
+- Expression/statement depth limits (`MAX_EXPRESSION_DEPTH = 32`) apply recursively to all new expressions, match arms and loop sub-expressions/invariants.
+
+### 16.2 Runtime and verifier semantics
+
+- `Value` drops `Copy` (retains `Clone`) and gains `Array(Vec<Value>)`, `Record { ty: String, fields: Vec<(String, Value)> }`, and `Variant { ty: String, variant: String, payload: Option<Box<Value>> }`.
+- Fault codes added: `out_of_bounds` (array index `< 0` or `>= len`), `invariant` (loop invariant false or faulting on entry/step), `loop_limit` (`start > end` or `end - start > 1024`).
+- `for_range` charges step budget on loop entry and each iteration, checks `invariant` before the first iteration and after every step, and stores the final `acc` value in `acc.id`.
+- `verify_function` / `emit_smt2`: for functions with schema-4 L1 types or expressions/loops, return explicit `Status::Unknown` (never falsely claim `VERIFIED`) with a clear detail message until formal L1 proof rules are implemented.
+
+### 16.3 Source view (`.vrn`) for L1
+
+Reserve new keywords: `record`, `array`, `enum`, `match`, `for`, `in`, `acc`, `invariant` (backtick-escape colliding user names; legacy records re-export escaped).
+
+```text
+type Header = record { magic: u16, version: u8, length: u16 };
+type Window = array<u16, 4>;
+type PacketResult = enum { Ok(u16), Err(u8) };
+
+fn sum_window(win: Window) -> u32 {
+    for i: u32 in 0u32..4u32 acc total: u32 = 0u32 invariant total <= 262140u32 {
+        total + widen<u32>(win[i])
+    }
+    return total;
+}
+```
+- Record literal: `Header { magic: 42u16, version: 1u8, length: 16u16 }` (supports module-qualified type name)
+- Field access: `hdr.length`
+- Array literal: `[10u16, 20u16, 30u16, 40u16]`
+- Array index: `win[i]`
+- Variant construction: `PacketResult::Ok(16u16)` or `UpdateState::Idle` (supports qualified `mod.Type::Variant`)
+- Exhaustive match: `match res { Ok(v) => v, Err(e) => 0u16 }` (arms use variant names, optional `(binding: Type)` or inferred `(binding)` from variant payload!)
+
+### 16.4 M8 acceptance gates (Phase M8a + M8b)
+
+- **M8a (Core L1):** schema 4 kernel, checker, canonical bytes/hashes, depth limits, bounded evaluator with `out_of_bounds`/`invariant`/`loop_limit` faults, `.vrn` round trips (preserving M1–M7.1 schemas 1–3 and all 210 existing tests), honest `Status::Unknown` in verifier for L1, and independent `tests/m8_l1.rs`.
+- **M8b (Workloads):** W3 (`examples/w3_packet.vrn`), W4 (`examples/w4_window.vrn`), W5 (`examples/w5_energy.vrn`), W6 (`examples/w6_fw_update.vrn`), W8 (public precondition change + caller repair governance workflow) and W9 (two-session persistent counterexample repair), with benchmark JSON files and independent `tests/m8_workloads.rs`. All debug & release tests, fmt, clippy and `demo add` hashes pass. Stop after M8; M9 requires explicit authorization.

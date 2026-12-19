@@ -1,5 +1,5 @@
 use super::{limit, parser, MAX_MANIFEST_BYTES};
-use crate::{check::valid_identifier, Diagnostic, Snapshot, Stmt};
+use crate::{check::valid_identifier, Diagnostic, Expr, Snapshot, Stmt};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -208,17 +208,13 @@ pub(super) fn allocate(
         let mut functions: Vec<_> = module.functions.iter().collect();
         functions.sort_unstable_by_key(|function| function.name.as_str());
         for function in functions {
+            let local_names = parser::collect_function_local_names(function);
             distinct(
                 function
                     .params
                     .iter()
                     .map(|binding| binding.name.as_str())
-                    .chain(
-                        function
-                            .lets
-                            .iter()
-                            .map(|(binding, _)| binding.name.as_str()),
-                    ),
+                    .chain(local_names.iter().copied()),
             )?;
             let owner_id =
                 allocator.assigned[&(owner.clone(), Kind::Function)][&function.name].clone();
@@ -227,14 +223,7 @@ pub(super) fn allocate(
                 Kind::Param,
                 function.params.iter().map(|binding| binding.name.as_str()),
             )?;
-            allocator.group(
-                &owner_id,
-                Kind::Let,
-                function
-                    .lets
-                    .iter()
-                    .map(|(binding, _)| binding.name.as_str()),
-            )?;
+            allocator.group(&owner_id, Kind::Let, local_names)?;
         }
     }
     if allocator.previous.is_some_and(|groups| !groups.is_empty()) {
@@ -273,11 +262,89 @@ pub(super) fn export(snapshot: &Snapshot) -> Result<Vec<u8>, Diagnostic> {
             push(Kind::Param, &function.id, &binding.name, &binding.id);
         }
         for stmt in &function.body {
-            if let Stmt::Let { binding, .. } = stmt {
-                push(Kind::Let, &function.id, &binding.name, &binding.id);
+            match stmt {
+                Stmt::Let { binding, value } => {
+                    push(Kind::Let, &function.id, &binding.name, &binding.id);
+                    collect_expr_match_bindings(value, &function.id, &mut push);
+                }
+                Stmt::ForRange {
+                    index,
+                    start,
+                    end,
+                    acc,
+                    init,
+                    step,
+                    ..
+                } => {
+                    push(Kind::Let, &function.id, &index.name, &index.id);
+                    push(Kind::Let, &function.id, &acc.name, &acc.id);
+                    collect_expr_match_bindings(start, &function.id, &mut push);
+                    collect_expr_match_bindings(end, &function.id, &mut push);
+                    collect_expr_match_bindings(init, &function.id, &mut push);
+                    collect_expr_match_bindings(step, &function.id, &mut push);
+                }
+                Stmt::Return(expr) => {
+                    collect_expr_match_bindings(expr, &function.id, &mut push);
+                }
             }
         }
     }
     serde_json::to_vec(&Manifest { schema: 1, entries })
         .map_err(|error| Diagnostic::new("encode", "/manifest", error.to_string(), None))
+}
+
+fn collect_expr_match_bindings<'a>(
+    root: &'a Expr,
+    fn_id: &'a str,
+    push: &mut impl FnMut(Kind, &'a str, &'a str, &'a str),
+) {
+    let mut stack = vec![root];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            Expr::Read(_) | Expr::Int { .. } | Expr::Bool(_) | Expr::Unit => {}
+            Expr::Binary { left, right, .. }
+            | Expr::Index {
+                array: left,
+                index: right,
+            } => {
+                stack.push(right);
+                stack.push(left);
+            }
+            Expr::Call { args, .. } | Expr::ArrayLit { items: args, .. } => {
+                for arg in args.iter().rev() {
+                    stack.push(arg);
+                }
+            }
+            Expr::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                stack.push(else_branch);
+                stack.push(then_branch);
+                stack.push(condition);
+            }
+            Expr::Widen { value, .. }
+            | Expr::Convert { value, .. }
+            | Expr::Field { record: value, .. } => stack.push(value),
+            Expr::RecordLit { fields, .. } => {
+                for field in fields.iter().rev() {
+                    stack.push(&field.value);
+                }
+            }
+            Expr::Variant {
+                payload: Some(p), ..
+            } => stack.push(p),
+            Expr::Variant { payload: None, .. } => {}
+            Expr::Match { scrutinee, arms } => {
+                for arm in arms.iter().rev() {
+                    if let Some(binding) = &arm.binding {
+                        push(Kind::Let, fn_id, &binding.name, &binding.id);
+                    }
+                    stack.push(&arm.body);
+                }
+                stack.push(scrutinee);
+            }
+        }
+    }
 }

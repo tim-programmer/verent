@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "task": "W9",
+  "brief": "Two-session persistent counterexample repair on ADC millivolt conversion: session 1 captures and persists counterexample from constant-zero body, session 2 replays persisted counterexamples against intermediate wrong-divisor candidate (still fails on interior sample) before verifying and committing the exact 4095-divisor fix.",
+  "source": "examples/adc_verified.vrn",
+  "manifest": "examples/adc_verified.manifest.json",
+  "oracle": {
+    "sessions": [
+      {
+        "session": 1,
+        "draft": "return 0u32;",
+        "expected_status": "DISPROVED",
+        "persists_counterexample": {"args": [4095], "observed": 0, "expected": "ensures[2] holds"}
+      },
+      {
+        "session": 2,
+        "intermediate_draft": "return (widen<u32>(sample) * 3300u32) / 4096u32;",
+        "intermediate_status": "DISPROVED",
+        "intermediate_counterexample": {"args": [4095], "observed": 3299},
+        "repaired_body": "return (widen<u32>(sample) * 3300u32) / 4095u32;",
+        "repaired_counterexample_reproduces": false,
+        "repaired_status": "VERIFIED"
+      }
+    ],
+    "domain": "all 4096 integers in 0..=4095"
+  }
+}

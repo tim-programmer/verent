@@ -167,6 +167,14 @@ fn reserved(name: &str) -> bool {
                 | "convert"
                 | "requires"
                 | "ensures"
+                | "record"
+                | "array"
+                | "enum"
+                | "match"
+                | "for"
+                | "in"
+                | "acc"
+                | "invariant"
         )
 }
 
@@ -410,5 +418,58 @@ fn adc_to_mv(sample: Adc12) -> u32 { return 0u32; }",
 
         let rendered = render_entity_vrn(&snap, fn_id).unwrap();
         assert!(rendered.starts_with("fn adc_to_mv(sample: Adc12) -> u32"));
+    }
+
+    #[test]
+    fn l1_syntax_escaping_and_byte_for_byte_round_trip() {
+        let src = "module defs;
+type Header = record { magic: u16, version: u8, length: u16 };
+type Window = array<u16, 4>;
+type PacketResult = enum { Ok(u16), Err(u8) };
+
+module user;
+import defs;
+
+fn make_hdr(m: u16) -> defs.Header {
+    return defs.Header { magic: m, version: 1u8, length: 16u16 };
+}
+
+fn sum_and_match(win: defs.Window, res: defs.PacketResult, flag: bool) -> u32 {
+    let hdr: defs.Header = if (defs.Header { magic: 1u16, version: 2u8, length: 3u16 } == make_hdr(1u16)) {
+        make_hdr(10u16)
+    } else {
+        make_hdr(20u16)
+    };
+    let bonus: u16 = match res {
+        Ok(v) => v,
+        Err(e: u8) => widen<u16>(e)
+    };
+    for i: u32 in 0..4 acc total: u32 = 0 invariant total <= 262140 {
+        total + widen<u32>(win[i])
+    }
+    return total + widen<u32>(hdr.magic) + widen<u32>(bonus);
+}
+
+fn escaped(`record`: u8, `array`: u8, `enum`: u8, `match`: u8, `for`: u8, `in`: u8, `acc`: u8, `invariant`: u8) -> u8 {
+    return `record` + `array` + `enum` + `match` + `for` + `in` + `acc` + `invariant`;
+}";
+        let snap = import_source(src, None).unwrap();
+        assert_eq!(snap.program().schema, 4);
+        let (exported, manifest) = export_source(&snap).unwrap();
+        let reimported = import_source(&exported, Some(&manifest)).unwrap();
+        assert_eq!(snap.canonical_json(), reimported.canonical_json());
+        assert_eq!(snap.hash(), reimported.hash());
+        let (exported2, manifest2) = export_source(&reimported).unwrap();
+        assert_eq!(exported, exported2);
+        assert_eq!(manifest, manifest2);
+
+        // Unmanifested re-import preserves canonical program JSON and hashes
+        let unmanifested = import_source(&exported, None).unwrap();
+        let (exported3, _) = export_source(&unmanifested).unwrap();
+        assert_eq!(exported, exported3);
+
+        // Unescaped new keywords rejected
+        assert!(import_source("module record; fn f() -> unit { return (); }", None).is_err());
+        assert!(import_source("module match; fn f() -> unit { return (); }", None).is_err());
     }
 }

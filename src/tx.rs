@@ -356,16 +356,17 @@ impl Repository {
             let result = match execute(&candidate, &test.function, &test.args, MAX_STEPS) {
                 Ok(exec) => {
                     let passed = exec.value == test.expected;
+                    let detail = if passed {
+                        "regression test passed".into()
+                    } else {
+                        format!("expected {:?}, observed {:?}", test.expected, exec.value)
+                    };
                     TestResult {
                         id: test.id.clone(),
                         passed,
                         observed: Some(exec.value),
                         fault: None,
-                        detail: if passed {
-                            "regression test passed".into()
-                        } else {
-                            format!("expected {:?}, observed {:?}", test.expected, exec.value)
-                        },
+                        detail,
                     }
                 }
                 Err(fault) => TestResult {

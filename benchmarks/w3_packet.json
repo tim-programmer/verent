@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "task": "W3",
+  "module": "packet",
+  "brief": "Validate a fixed packet header record (magic == 4242, version == 1, 1 <= length <= 1024), returning PacketResult::Ok(length) or typed error codes Err(1|2|3), and unwrap via exhaustive match.",
+  "source": "examples/w3_packet.vrn",
+  "manifest": "examples/w3_packet.manifest.json",
+  "oracle": {
+    "functions": ["validate_header", "unwrap_length", "validate_and_unwrap"],
+    "valid_case": {
+      "args": [4242, 1, 512],
+      "validate_and_unwrap": 512
+    },
+    "boundary_lengths": [
+      {"args": [4242, 1, 1], "validate_and_unwrap": 1},
+      {"args": [4242, 1, 1024], "validate_and_unwrap": 1024}
+    ],
+    "invalid_cases": [
+      {"args": [9999, 1, 512], "validate_header": "Err(1u8)", "validate_and_unwrap": 0},
+      {"args": [4242, 2, 512], "validate_header": "Err(2u8)", "validate_and_unwrap": 0},
+      {"args": [4242, 1, 0], "validate_header": "Err(3u8)", "validate_and_unwrap": 0},
+      {"args": [4242, 1, 1025], "validate_header": "Err(3u8)", "validate_and_unwrap": 0}
+    ],
+    "exhaustive_match": true
+  }
+}

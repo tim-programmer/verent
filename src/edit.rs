@@ -24,6 +24,8 @@ pub enum EditOp {
         repr: Primitive,
         #[serde(default)]
         bounds: Option<Bounds>,
+        #[serde(default)]
+        l1: Option<L1Type>,
     },
     CreateFunction {
         id: String,
@@ -149,14 +151,22 @@ pub fn apply_edits(snapshot: &Snapshot, operations: &[EditOp]) -> Result<Snapsho
                 name,
                 repr,
                 bounds,
+                l1,
             } => {
                 program.types.push(TypeDef {
-                    schema: if bounds.is_some() { 2 } else { 1 },
+                    schema: if l1.is_some() {
+                        4
+                    } else if bounds.is_some() {
+                        2
+                    } else {
+                        1
+                    },
                     id: id.clone(),
                     module: module.clone(),
                     name: name.clone(),
                     repr: *repr,
                     bounds: bounds.clone(),
+                    l1: l1.clone(),
                 });
             }
             EditOp::CreateFunction {
@@ -558,10 +568,16 @@ fn wrong_top_level_kind(entity: &str, expected: &str, path: &str) -> Diagnostic 
 
 fn recompute_schemas(program: &mut Program) {
     for ty in &mut program.types {
-        ty.schema = if ty.bounds.is_some() { 2 } else { 1 };
+        ty.schema = ty.expected_schema();
     }
+    let l1_types: BTreeSet<&str> = program
+        .types
+        .iter()
+        .filter(|ty| ty.l1.is_some())
+        .map(|ty| ty.id.as_str())
+        .collect();
     for f in &mut program.functions {
-        f.schema = f.expected_schema();
+        f.schema = crate::check::function_expected_schema(f, &l1_types);
     }
     program.schema = program
         .types

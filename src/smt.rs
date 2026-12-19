@@ -276,6 +276,14 @@ fn emit_obligation_smt2(
     function: &Function,
     spec: &ObligationSpec,
 ) -> Result<String, Diagnostic> {
+    if crate::verify::function_uses_l1(snapshot, function) {
+        return Err(Diagnostic::new(
+            "unsupported",
+            "/function",
+            "SMT-LIB 2 encoding is not yet supported for schema 4 L1 functions",
+            Some(&function.id),
+        ));
+    }
     let mut enc = Encoder::new(snapshot);
     enc.lines.push("(set-logic QF_BV)".into());
 
@@ -440,6 +448,14 @@ impl<'a> Encoder<'a> {
                     }
                     locals.insert(binding.id.as_str(), (val, prim));
                 }
+                Stmt::ForRange { .. } => {
+                    return Err(Diagnostic::new(
+                        "unsupported",
+                        "/function",
+                        "SMT-LIB 2 encoding is not yet supported for schema 4 L1 functions",
+                        None,
+                    ));
+                }
                 Stmt::Return(expr) => {
                     let (val, val_safe, prim) = self.encode_expr(expr, &locals)?;
                     safe_guards.push(val_safe);
@@ -590,6 +606,17 @@ impl<'a> Encoder<'a> {
                 let all_safe = self.define_val("call_safe", "Bool", &conjoin_smt(&safe_guards))?;
                 Ok((res_val, all_safe, res_prim))
             }
+            Expr::ArrayLit { .. }
+            | Expr::Index { .. }
+            | Expr::RecordLit { .. }
+            | Expr::Field { .. }
+            | Expr::Variant { .. }
+            | Expr::Match { .. } => Err(Diagnostic::new(
+                "unsupported",
+                "/function",
+                "SMT-LIB 2 encoding is not yet supported for schema 4 L1 expressions",
+                None,
+            )),
         }
     }
 
