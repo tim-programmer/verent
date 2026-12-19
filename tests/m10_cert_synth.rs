@@ -2,15 +2,17 @@
 //! ranking, and CLI tests. Derived strictly from `docs/SPECIFICATION.md` §18.3–§18.5
 //! and `docs/DECISIONS.md` D035.
 
+use serde::Serialize;
 use serde_json::Value as Json;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use verent::{
     apply_edits, emit_certificates, import_source, rank_candidates, verify_certificate,
-    CandidateSpec, CertKind, EditOp, Primitive, ProofCertificate, Snapshot, SolverOption, Status,
-    Value, VerifyOptions,
+    verify_certificate_with_options, CandidateSpec, CertKind, EditOp, ObligationKind, Primitive,
+    ProofCertificate, Snapshot, SolverOption, Status, Value, VerifyOptions,
 };
 
 struct Scratch(PathBuf);
@@ -472,4 +474,136 @@ fn cli_certify_verify_cert_and_demo_m10_pilot() {
         lower.contains("step") && (lower.contains("reduc") || lower.contains('%')),
         "missing measured step reduction in demo output:\n{text}"
     );
+}
+
+fn sha256_domain(domain: &[u8], payload: &impl Serialize) -> String {
+    let bytes = serde_json::to_vec(payload).expect("serialize certificate payload");
+    let mut hasher = Sha256::new();
+    hasher.update(domain);
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+fn rehash_cert(cert: &mut ProofCertificate) {
+    #[derive(Serialize)]
+    struct WitnessPayload<'a> {
+        schema: u32,
+        snapshot_hash: &'a str,
+        function_id: &'a str,
+        entity_revision: &'a str,
+        obligation_id: &'a str,
+        obligation_kind: ObligationKind,
+        formula_hash: &'a str,
+        verifier: &'a str,
+        status: Status,
+        kind: &'a CertKind,
+    }
+    #[derive(Serialize)]
+    struct CertIdPayload<'a> {
+        schema: u32,
+        snapshot_hash: &'a str,
+        function_id: &'a str,
+        entity_revision: &'a str,
+        obligation_id: &'a str,
+        obligation_kind: ObligationKind,
+        formula_hash: &'a str,
+        verifier: &'a str,
+        status: Status,
+        kind: &'a CertKind,
+        witness_digest: &'a str,
+    }
+
+    cert.witness_digest = sha256_domain(
+        b"verent:witness:1\0",
+        &WitnessPayload {
+            schema: cert.schema,
+            snapshot_hash: &cert.snapshot_hash,
+            function_id: &cert.function_id,
+            entity_revision: &cert.entity_revision,
+            obligation_id: &cert.obligation_id,
+            obligation_kind: cert.obligation_kind,
+            formula_hash: &cert.formula_hash,
+            verifier: &cert.verifier,
+            status: cert.status,
+            kind: &cert.kind,
+        },
+    );
+    cert.certificate_id = sha256_domain(
+        b"verent:cert:1\0",
+        &CertIdPayload {
+            schema: cert.schema,
+            snapshot_hash: &cert.snapshot_hash,
+            function_id: &cert.function_id,
+            entity_revision: &cert.entity_revision,
+            obligation_id: &cert.obligation_id,
+            obligation_kind: cert.obligation_kind,
+            formula_hash: &cert.formula_hash,
+            verifier: &cert.verifier,
+            status: cert.status,
+            kind: &cert.kind,
+            witness_digest: &cert.witness_digest,
+        },
+    );
+}
+
+#[test]
+fn forged_rehashed_certs_and_verify_certificate_with_options() {
+    // 1. Forged re-hashed L1 ExhaustiveFiniteDomain cert on window.window_sum -> FAILED.
+    let w4 = load_example("w4_window.vrn", "w4_window.manifest.json");
+    let sum_id = id_of(&w4, "window", "window_sum");
+    let mut forged_l1 =
+        emit_certificates(&w4, &sum_id, &builtin_opts()).expect("L1 certs")[0].clone();
+    forged_l1.status = Status::Verified;
+    forged_l1.verifier = "verent-exact:1".into();
+    forged_l1.kind = CertKind::ExhaustiveFiniteDomain {
+        domain_size: 16,
+        checked_inputs: 16,
+    };
+    rehash_cert(&mut forged_l1);
+    let r_l1 = verify_certificate(&w4, &forged_l1).expect("verify forged L1 cert");
+    assert!(!r_l1.valid);
+    assert_eq!(r_l1.status, "FAILED", "{r_l1:?}");
+
+    // 2. Forged re-hashed verifier string on adc_to_mv -> FAILED.
+    let adc = load_example("adc_verified.vrn", "adc_verified.manifest.json");
+    let adc_id = id_of(&adc, "metrology", "adc_to_mv");
+    let adc_certs = emit_certificates(&adc, &adc_id, &builtin_opts()).expect("ADC certs");
+    let exhaustive_cert = adc_certs
+        .iter()
+        .find(|c| {
+            matches!(
+                c.kind,
+                CertKind::ExhaustiveFiniteDomain {
+                    domain_size: 4096,
+                    checked_inputs: 4096
+                }
+            )
+        })
+        .expect("expected 4096-input ExhaustiveFiniteDomain cert for adc_to_mv");
+
+    let mut forged_ver = exhaustive_cert.clone();
+    forged_ver.verifier = "forged-solver:99".into();
+    rehash_cert(&mut forged_ver);
+    let r_ver = verify_certificate(&adc, &forged_ver).expect("verify forged verifier cert");
+    assert!(!r_ver.valid);
+    assert_eq!(r_ver.status, "FAILED", "{r_ver:?}");
+
+    // 3. verify_certificate_with_options honors max_exact_domain.
+    let opts_ok = VerifyOptions {
+        max_exact_domain: 4096,
+        ..VerifyOptions::default()
+    };
+    let r_ok = verify_certificate_with_options(&adc, exhaustive_cert, &opts_ok)
+        .expect("verify with max_exact_domain=4096");
+    assert!(r_ok.valid, "{r_ok:?}");
+    assert_eq!(r_ok.status, "VALID");
+
+    let opts_low = VerifyOptions {
+        max_exact_domain: 100,
+        ..VerifyOptions::default()
+    };
+    let r_low = verify_certificate_with_options(&adc, exhaustive_cert, &opts_low)
+        .expect("verify with max_exact_domain=100");
+    assert!(!r_low.valid, "{r_low:?}");
+    assert_eq!(r_low.status, "FAILED");
 }

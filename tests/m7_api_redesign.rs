@@ -736,3 +736,76 @@ fn markdown_report_switches_banner_between_provider_reported_and_offline_calibra
     assert!(mixed_md.contains("Scripted offline calibration"));
     assert!(mixed_md.contains("Est. combined I/O tokens"));
 }
+
+#[test]
+fn schema_json_includes_l1_syntax_and_preserves_scalar_keys() {
+    let schema = verent::schema_json();
+    assert_eq!(schema["api_version"], 1);
+
+    // Existing scalar keys preserved.
+    for key in [
+        "ops",
+        "edit_ops",
+        "pred_variants",
+        "ops_binary",
+        "primitives",
+        "vrn_syntax",
+    ] {
+        assert!(schema.get(key).is_some(), "missing top-level key `{key}`");
+    }
+    let vrn = schema["vrn_syntax"]
+        .as_object()
+        .expect("vrn_syntax must be an object");
+    for key in [
+        "conversions",
+        "conditional",
+        "contracts",
+        "predicate_ops",
+        "cli_run_args",
+        "l1_syntax",
+    ] {
+        assert!(
+            vrn.get(key)
+                .and_then(Json::as_str)
+                .is_some_and(|s| !s.is_empty()),
+            "vrn_syntax missing non-empty `{key}`: {vrn:?}"
+        );
+    }
+
+    // L1 expr_variants and stmt_variants.
+    let exprs: Vec<&str> = schema["expr_variants"]
+        .as_array()
+        .expect("expr_variants array")
+        .iter()
+        .map(|v| v.as_str().expect("string expr variant"))
+        .collect();
+    for v in [
+        "read",
+        "int",
+        "bool",
+        "unit",
+        "binary",
+        "call",
+        "if",
+        "widen",
+        "convert",
+        "array_lit",
+        "index",
+        "record_lit",
+        "field",
+        "variant",
+        "match",
+    ] {
+        assert!(exprs.contains(&v), "expr_variants missing `{v}`: {exprs:?}");
+    }
+
+    let stmts: Vec<&str> = schema["stmt_variants"]
+        .as_array()
+        .expect("stmt_variants array")
+        .iter()
+        .map(|v| v.as_str().expect("string stmt variant"))
+        .collect();
+    for v in ["let", "return", "for_range"] {
+        assert!(stmts.contains(&v), "stmt_variants missing `{v}`: {stmts:?}");
+    }
+}

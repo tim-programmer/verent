@@ -398,6 +398,19 @@ pub fn governed_requirement_change(
             Some(&decision.id),
         ));
     }
+    if let Some(ref app) = approval {
+        if app.approver != approver {
+            return Err(Diagnostic::new(
+                "approval_mismatch",
+                "/approval/approver",
+                format!(
+                    "approval approver {:?} does not match decision approver {:?}",
+                    app.approver, approver
+                ),
+                Some(&decision.id),
+            ));
+        }
+    }
 
     let mut candidate_graph = graph.clone();
     candidate_graph.requirements[req_idx].statement = new_statement.to_owned();
@@ -647,15 +660,19 @@ fn compare_function_compat(b: &Function, c: &Function) -> EntityCompat {
         let cand_req_subset = c.requires.iter().all(|r| b.requires.contains(r));
         let base_ens_subset = b.ensures.iter().all(|e| c.ensures.contains(e));
         let cand_ens_subset = c.ensures.iter().all(|e| b.ensures.contains(e));
+        let req_same_set = base_req_subset && cand_req_subset;
+        let ens_same_set = base_ens_subset && cand_ens_subset;
 
-        if req_eq && base_ens_subset && !ens_eq {
+        if req_same_set && ens_same_set {
+            reasons.push("contract_reordered".into());
+        } else if req_same_set && base_ens_subset && !ens_same_set {
             reasons.push("postcondition_strengthened".into());
-        } else if ens_eq && cand_req_subset && !req_eq {
+        } else if ens_same_set && cand_req_subset && !req_same_set {
             reasons.push("precondition_weakened".into());
-        } else if req_eq && cand_ens_subset && !ens_eq {
+        } else if req_same_set && cand_ens_subset && !ens_same_set {
             status = combine_status(status, CompatStatus::Breaking);
             reasons.push("postcondition_weakened".into());
-        } else if ens_eq && base_req_subset && !req_eq {
+        } else if ens_same_set && base_req_subset && !req_same_set {
             status = combine_status(status, CompatStatus::Breaking);
             reasons.push("precondition_strengthened".into());
         } else {
@@ -778,8 +795,39 @@ fn caller(x: u16) -> u32
         assert_eq!(repo.current_hash(), pre_hash);
         assert_eq!(graph.hash(), pre_graph_hash);
 
-        // Separate owner approval succeeds and updates both repo and graph
+        // Approval approver mismatch fails before touching repo or graph
         let candidate_preview = apply_edits(repo.current(), &ops).unwrap();
+        let mismatched_approval = Approval {
+            id: "APP-MISMATCH".into(),
+            approver: "charlie".into(),
+            base_snapshot_hash: pre_hash.clone(),
+            candidate_snapshot_hash: candidate_preview.hash().to_owned(),
+            approved_entities: vec![helper_id.clone()],
+            rationale: "Wrong approver".into(),
+        };
+        let err = governed_requirement_change(
+            &mut repo,
+            &mut graph,
+            "REQ-1",
+            "helper accepts 0..=200",
+            Decision {
+                id: "DEC-2".into(),
+                title: "Widen".into(),
+                rationale: "Allow 200".into(),
+                requirements: vec!["REQ-1".into()],
+                supersedes: vec!["DEC-1".into()],
+                approver: Some("alice".into()),
+            },
+            ops.clone(),
+            Some(mismatched_approval),
+            "bob",
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "approval_mismatch");
+        assert_eq!(repo.current_hash(), pre_hash);
+        assert_eq!(graph.hash(), pre_graph_hash);
+
+        // Separate owner approval succeeds and updates both repo and graph
         let approval = Approval {
             id: "APP-1".into(),
             approver: "alice".into(),
@@ -983,5 +1031,37 @@ fn f(x: Bounded) -> u32
             .find(|e| e.entity_id == f_id)
             .unwrap();
         assert!(fe.reasons.contains(&"contract_modified".to_string()));
+
+        // Reordered contract predicates -> Compatible (contract_reordered)
+        let reordered_src = "module m;
+type Bounded = u16 where 0 <= value <= 100;
+fn f(x: Bounded) -> u32
+    requires x >= 10u16 && x <= 100u16
+    ensures result <= 100u32
+    ensures result >= 10u32
+{
+    return widen<u32>(x);
+}";
+        let reordered_base = import_source(reordered_src, None).unwrap();
+        let rf_id = reordered_base.resolve("m", "f").unwrap().to_owned();
+        let rf_rev = reordered_base.revision(&rf_id).unwrap().to_owned();
+        let reordered = apply_edits(
+            &reordered_base,
+            &[EditOp::ReplaceContractsVrn {
+                entity: rf_id.clone(),
+                expected_entity_revision: rf_rev,
+                requires_vrn: vec!["x >= 10u16 && x <= 100u16".into()],
+                ensures_vrn: vec!["result >= 10u32".into(), "result <= 100u32".into()],
+            }],
+        )
+        .unwrap();
+        let compat_reordered = check_compatibility(&reordered_base, &reordered);
+        assert_eq!(compat_reordered.overall, CompatStatus::Compatible);
+        let rfe = compat_reordered
+            .entities
+            .iter()
+            .find(|e| e.entity_id == rf_id)
+            .unwrap();
+        assert!(rfe.reasons.contains(&"contract_reordered".to_string()));
     }
 }

@@ -226,6 +226,14 @@ pub fn verify_certificate(
     snapshot: &Snapshot,
     cert: &ProofCertificate,
 ) -> Result<CertCheckResult, Diagnostic> {
+    verify_certificate_with_options(snapshot, cert, &VerifyOptions::default())
+}
+
+pub fn verify_certificate_with_options(
+    snapshot: &Snapshot,
+    cert: &ProofCertificate,
+    opts: &VerifyOptions,
+) -> Result<CertCheckResult, Diagnostic> {
     if cert.schema != 1 {
         return Ok(CertCheckResult {
             valid: false,
@@ -271,7 +279,7 @@ pub fn verify_certificate(
         });
     };
 
-    let report = verify_function(snapshot, &cert.function_id, &VerifyOptions::default())?;
+    let report = verify_function(snapshot, &cert.function_id, opts)?;
     let Some(ev) = report
         .obligations
         .iter()
@@ -311,18 +319,33 @@ pub fn verify_certificate(
         });
     }
 
+    if cert.verifier != ev.verifier {
+        return Ok(CertCheckResult {
+            valid: false,
+            status: "FAILED".into(),
+            reason: Some(format!(
+                "certificate verifier {:?} does not match re-verification verifier {:?}",
+                cert.verifier, ev.verifier
+            )),
+        });
+    }
+
     if let CertKind::ExhaustiveFiniteDomain {
         domain_size,
         checked_inputs,
     } = cert.kind
     {
         let actual_domain = finite_domain_size(snapshot, function);
-        if actual_domain != Some(domain_size) || checked_inputs != domain_size {
+        if actual_domain != Some(domain_size)
+            || checked_inputs != domain_size
+            || !ev.verifier.starts_with("verent-exact")
+            || domain_size > opts.max_exact_domain
+        {
             return Ok(CertCheckResult {
                 valid: false,
                 status: "FAILED".into(),
                 reason: Some(
-                    "exhaustive finite domain claim does not match function domain".into(),
+                    "exhaustive finite domain claim does not match verified domain".into(),
                 ),
             });
         }
@@ -406,5 +429,18 @@ mod tests {
             assert!(!check.valid);
             assert_eq!(check.status, "UNVERIFIED");
         }
+
+        // Custom options mismatch: cert claims ExhaustiveFiniteDomain (4096) but verified with max_exact_domain: 16 -> FAILED
+        let res = verify_certificate_with_options(
+            &snap,
+            &certs[0],
+            &VerifyOptions {
+                max_exact_domain: 16,
+                ..VerifyOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!res.valid);
+        assert_eq!(res.status, "FAILED");
     }
 }

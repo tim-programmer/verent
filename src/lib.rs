@@ -30,7 +30,8 @@ pub use bench::{
     FailureMode,
 };
 pub use cert::{
-    emit_certificates, verify_certificate, CertCheckResult, CertKind, ProofCertificate,
+    emit_certificates, verify_certificate, verify_certificate_with_options, CertCheckResult,
+    CertKind, ProofCertificate,
 };
 pub use edit::{
     analyze_impact, apply_edits, ChangeKind, EditOp, EntityChange, ImpactReport, ImpactedEntity,

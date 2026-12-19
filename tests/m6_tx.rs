@@ -1048,3 +1048,52 @@ fn adc_to_mv(sample: Adc12) -> u32
         callee_val.evidence_status
     );
 }
+
+#[test]
+fn dropping_protected_entity_weakens_policy_and_blocks_strict_commit() {
+    let base = load_example("adc_verified.vrn", "adc_verified.manifest.json");
+    let base_hash = base.hash().to_string();
+    let fn_id = base
+        .resolve("metrology", "adc_to_mv")
+        .expect("fn_adc_to_mv")
+        .to_string();
+    let sample_id = base
+        .program()
+        .functions
+        .iter()
+        .find(|f| f.id == fn_id)
+        .unwrap()
+        .params[0]
+        .id
+        .clone();
+
+    let mut repo = Repository::new(dup(&base), strict_policy(&[fn_id.as_str()]));
+    let mut tx = repo.begin("agent_alpha");
+    tx.apply(EditOp::ReplaceBody {
+        entity: fn_id.clone(),
+        expected_entity_revision: rev(&base, &fn_id),
+        body: adc_body_equivalent_expr(&sample_id),
+    })
+    .unwrap();
+
+    // Dropping an entry from `protected_entities` under PolicyMode::Strict weakens the policy.
+    let weaker = strict_policy(&[]);
+    let val = repo
+        .validate_with_policy(&mut tx, &weaker, &built_in_opts(), None)
+        .expect("validate with weakened protected_entities");
+    assert!(
+        val.diff.policy_weakened,
+        "dropping protected entity must set policy_weakened: {:?}",
+        val.diff
+    );
+    assert!(
+        !val.passed,
+        "unapproved policy weakening must fail validation"
+    );
+    let err = repo
+        .commit(&mut tx, &val.id, &base_hash)
+        .expect_err("unapproved protected_entities drop must block strict commit");
+    assert_eq!(err.code, "policy_weakened", "{err:?}");
+    assert_eq!(repo.current_hash(), base_hash);
+    assert_eq!(repo.history().len(), 1);
+}

@@ -244,7 +244,24 @@ pub fn schema_json() -> Value {
             "add_import": { "op": "add_import", "module": "<mod_id>", "expected_entity_revision": "<64-hex>", "target_module": "<mod_id>" },
             "remove_entity": { "op": "remove_entity", "entity": "<id>", "expected_entity_revision": "<64-hex>" }
         },
-        "expr_variants": ["read", "int", "bool", "unit", "binary", "call", "if", "widen", "convert"],
+        "expr_variants": [
+            "read",
+            "int",
+            "bool",
+            "unit",
+            "binary",
+            "call",
+            "if",
+            "widen",
+            "convert",
+            "array_lit",
+            "index",
+            "record_lit",
+            "field",
+            "variant",
+            "match"
+        ],
+        "stmt_variants": ["let", "return", "for_range"],
         "pred_variants": ["param", "result", "int", "bool", "unit", "not", "implies", "binary", "widen"],
         "ops_binary": ["add", "sub", "mul", "div", "eq", "lt", "and", "or"],
         "primitives": ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "unit"],
@@ -253,7 +270,8 @@ pub fn schema_json() -> Value {
             "conditional": "if cond { then_expr } else { else_expr }",
             "contracts": "requires <pred>, ensures <pred> (contextual result in ensures)",
             "predicate_ops": "!p, a != b, a <= b, a > b, a >= b, p ==> q (right-assoc)",
-            "cli_run_args": "unsuffixed decimal (e.g. 4095), true, false, ()"
+            "cli_run_args": "unsuffixed decimal (e.g. 4095), true, false, ()",
+            "l1_syntax": "record { f: T }, array<T, N>, enum { V, W(T) }, Type::Var(x), [a, b], x[i], match e { V => ... }, for i: u32 in 0..n acc s: T = init invariant pred { step }"
         }
     })
 }

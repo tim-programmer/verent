@@ -582,13 +582,16 @@ impl Repository {
                     &mut approval_blockers,
                 );
             }
-            if !validation.diff.policy_weakened || !approval_blockers.is_empty() {
+            if !validation.diff.policy_weakened {
                 return Err(Diagnostic::new(
                     "policy_mismatch",
                     "/validation/policy",
                     "validation policy differs from repository policy without valid owner approval",
                     Some(&tx.id),
                 ));
+            }
+            if let Some(blocker) = approval_blockers.into_iter().next() {
+                return Err(blocker);
             }
         }
 
@@ -678,7 +681,11 @@ fn analyze_governance(
     let policy_weakened = repo_policy.mode == PolicyMode::Strict
         && (candidate_policy.mode == PolicyMode::Exploratory
             || (!repo_policy.allow_unknown && candidate_policy.allow_unknown)
-            || (repo_policy.require_non_vacuous && !candidate_policy.require_non_vacuous));
+            || (repo_policy.require_non_vacuous && !candidate_policy.require_non_vacuous)
+            || repo_policy
+                .protected_entities
+                .iter()
+                .any(|e| !candidate_policy.protected_entities.contains(e)));
 
     (
         requires_approval.into_iter().collect(),
@@ -954,5 +961,14 @@ mod tests {
             committed.resolve("metrology", "sample_to_mv"),
             Some("fn_adc_to_mv")
         );
+
+        // Shrinking protected_entities weakens strict policy
+        let repo_policy = Policy {
+            protected_entities: vec!["fn_adc_to_mv".into()],
+            ..Policy::default()
+        };
+        let shrunk_policy = Policy::default();
+        let (_, _, weakened) = analyze_governance(&repo_policy, &shrunk_policy, &[]);
+        assert!(weakened);
     }
 }

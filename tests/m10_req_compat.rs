@@ -827,3 +827,118 @@ fn cli_verent_compat_reports_compatible_and_breaking_json() {
     assert_eq!(brk_json["base_hash"], base.hash());
     assert_eq!(brk_json["candidate_hash"], break_cand.hash());
 }
+
+#[test]
+fn governed_change_rejects_approver_mismatch_and_compat_detects_reordered_contracts() {
+    // 1. decision.approver != approval.approver rejected with `approval_mismatch` and full rollback.
+    let snap = multi_fn_fixture();
+    let scale_id = id_of(&snap, "core", "scale");
+    let base_hash = snap.hash().to_owned();
+    let ops = vec![EditOp::ReplaceContractsVrn {
+        entity: scale_id.clone(),
+        expected_entity_revision: rev_of(&snap, &scale_id),
+        requires_vrn: vec!["x <= 100u16".into()],
+        ensures_vrn: vec!["result <= 200u16".into(), "result >= 0u16".into()],
+    }];
+    let cand = apply_edits(&snap, &ops).expect("candidate edits apply");
+    let mismatch_approval = Approval {
+        id: "APR-MISMATCH".into(),
+        approver: "owner_bob".into(),
+        base_snapshot_hash: base_hash.clone(),
+        candidate_snapshot_hash: cand.hash().to_owned(),
+        approved_entities: vec![scale_id.clone()],
+        rationale: "Different approver than decision".into(),
+    };
+    let decision = Decision {
+        id: "DEC-MISMATCH".into(),
+        title: "Mismatched approvers".into(),
+        rationale: "Must fail closed".into(),
+        requirements: vec!["REQ-SCALE".into()],
+        supersedes: vec!["DEC-2".into()],
+        approver: Some("owner_alice".into()),
+    };
+    let mut repo = Repository::new(
+        Snapshot::from_json(&snap.canonical_json()).unwrap(),
+        Policy::default(),
+    );
+    let mut graph = base_graph(&snap);
+    let orig_hist = repo.history().to_vec();
+    let orig_graph = graph.clone();
+    let err = governed_requirement_change(
+        &mut repo,
+        &mut graph,
+        "REQ-SCALE",
+        "should not commit",
+        decision,
+        ops,
+        Some(mismatch_approval),
+        "agent_worker",
+    )
+    .expect_err("decision.approver != approval.approver must fail");
+    assert_eq!(err.code, "approval_mismatch", "{err:?}");
+    assert_eq!(repo.current_hash(), base_hash);
+    assert_eq!(repo.history(), orig_hist.as_slice());
+    assert_eq!(graph, orig_graph);
+
+    // 2. Reordered identical ensures / requires -> Compatible with `contract_reordered`.
+    let reorder_base = load_src(
+        r#"
+module r;
+
+fn clamp_check(x: u16) -> u16
+    requires x <= 100u16
+    requires x >= 10u16
+    ensures result <= 200u16
+    ensures result >= 20u16
+{
+    return x * 2u16;
+}
+"#,
+    );
+    let fn_id = id_of(&reorder_base, "r", "clamp_check");
+    let fn_rev = rev_of(&reorder_base, &fn_id);
+
+    for (label, reqs, enss) in [
+        (
+            "ensures_only",
+            vec!["x <= 100u16".into(), "x >= 10u16".into()],
+            vec!["result >= 20u16".into(), "result <= 200u16".into()],
+        ),
+        (
+            "requires_only",
+            vec!["x >= 10u16".into(), "x <= 100u16".into()],
+            vec!["result <= 200u16".into(), "result >= 20u16".into()],
+        ),
+        (
+            "both",
+            vec!["x >= 10u16".into(), "x <= 100u16".into()],
+            vec!["result >= 20u16".into(), "result <= 200u16".into()],
+        ),
+    ] {
+        let cand = apply_edits(
+            &reorder_base,
+            &[EditOp::ReplaceContractsVrn {
+                entity: fn_id.clone(),
+                expected_entity_revision: fn_rev.clone(),
+                requires_vrn: reqs,
+                ensures_vrn: enss,
+            }],
+        )
+        .expect("reordered contracts apply");
+        let rep = check_compatibility(&reorder_base, &cand);
+        assert_eq!(rep.overall, CompatStatus::Compatible, "{label}: {rep:?}");
+        let ent = rep.entities.iter().find(|e| e.entity_id == fn_id).unwrap();
+        assert!(
+            ent.reasons.iter().any(|r| r == "contract_reordered"),
+            "{label}: expected contract_reordered, got {:?}",
+            ent.reasons
+        );
+        assert!(
+            !ent.reasons
+                .iter()
+                .any(|r| r == "postcondition_strengthened" || r == "precondition_weakened"),
+            "{label}: unexpected misleading reason {:?}",
+            ent.reasons
+        );
+    }
+}

@@ -1,6 +1,6 @@
 # Verent milestone roadmap
 
-The historical [§10 plan](AI_NATIVE_LANGUAGE_SPEC_v0.1.md#10-milestone-plan) defines the gates. Current authorization extends through M3. The [status record](STATUS.md) holds reproducible evidence, limitations and follow-up work. M0 and M1 also require a passing build, required tests, independent verification, a successful add demonstration and updated project memory. Later stages below are planned and have no implementation evidence.
+The historical [§10 plan](AI_NATIVE_LANGUAGE_SPEC_v0.1.md#10-milestone-plan) defines the gates. Milestones M0 through M10 are accepted (plus post-M10 hardening pass `H1`). The [status record](STATUS.md) holds reproducible evidence, milestone commit hashes, limitations and follow-up work. M0 and M1 also require a passing build, required tests, independent verification, a successful add demonstration and updated project memory.
 
 ## M0 · Specification freeze
 
