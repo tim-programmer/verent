@@ -28,7 +28,7 @@ The historical [§10 plan](AI_NATIVE_LANGUAGE_SPEC_v0.1.md#10-milestone-plan) de
 
 ## M6 · Transactions and governance
 
-**Planned.** Depends on M5. Protect accepted revisions through preview diffs, strict commit/abort, policy checks, evidence invalidation and regression replay. Require rejection of invalid, stale or policy-weakening candidates, an unchanged base on abort and reproducible export/restore results. Demonstrate the complete ADC workflow in draft §10.1.
+**Accepted 2026-12-19.** Depends on M5. Protect accepted revisions through preview diffs, strict commit/abort, policy checks, evidence invalidation and regression replay. Require rejection of invalid, stale or policy-weakening candidates, an unchanged base on abort and reproducible export/restore results. Demonstrate the complete ADC workflow in draft §10.1. [M6 evidence](STATUS.md#9-m6-evidence) records `src/tx.rs`, `verent demo adc-slice` (all 10 §10.1 steps), governance/approval/staleness gates and all 195 tests passing in both debug and release.
 
 ## M7 · Controlled experiment
 

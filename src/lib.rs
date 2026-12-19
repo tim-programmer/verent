@@ -12,6 +12,7 @@ mod query;
 mod smt;
 mod snapshot;
 mod text;
+mod tx;
 mod verify;
 
 pub use api::{handle_api_json, parse_operations_json, ApiRequest, ApiResponse};
@@ -28,6 +29,10 @@ pub use query::{
 pub use smt::emit_smt2;
 pub use snapshot::{Snapshot, MAX_EXPRESSION_DEPTH, MAX_JSON_BYTES};
 pub use text::{export_source, import_source, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES};
+pub use tx::{
+    Approval, CounterexampleReplay, Policy, PolicyMode, RegressionTest, Repository, SemanticDiff,
+    TestResult, Transaction, TxStatus, ValidationRecord,
+};
 pub use verify::{
     check_evidence, replay_counterexample, verify_function, Counterexample, Evidence,
     ObligationKind, SolverOption, Status, VerifyOptions, VerifyReport,

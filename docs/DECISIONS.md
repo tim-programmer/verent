@@ -130,3 +130,21 @@ Every obligation that cannot be soundly proved or disproved yields `UNKNOWN`. Ev
 - `ContextRequest.budget_bytes` is `Option<usize>` (default `4096`). `list_symbols` returns `Vec<SymbolSummary>`, `query_dependencies` takes `Option<&[EdgeKind]>`, and `handle_api_json` takes `(&Snapshot, &[u8]) -> ApiResponse`.
 - `EntityRecord` serializes as a single-key object (`{"module":{...}}`, `{"type":{...}}`, `{"function":{...}}`).
 - `verent api` accepts `-` to read the request JSON from stdin as well as a file path. `verent apply` writes canonical candidate snapshot JSON to stdout.
+
+## D026 · M6 in-memory transactions, strict governance, and owner approvals
+
+**Accepted design for M6.** Implement transactions, preview diffs, strict commit/abort, policy checks, evidence invalidation and regression replay as a stateless-snapshot-backed `Repository` in `src/tx.rs` with zero changes to program schemas (1–3) and zero new crate dependencies. Persistent on-disk store locking and remote identity services remain future work.
+
+- Keep D013/D022's manifest rename heuristic unchanged; M6 strict commit NEVER trusts imported or prior evidence and requires a fresh `ValidationRecord` bound to the exact `base_snapshot_hash`, `candidate_snapshot_hash`, `policy_hash` and `tx_id`.
+- Under `PolicyMode::Strict`, any change to `requires`/`ensures`, function signature, type bounds, removal of an entity, rename of a protected entity, or weakening of repository policy (`allow_unknown: true`, `require_non_vacuous: false`, or switching to `Exploratory`) requires a separate `Approval` binding both `base_snapshot_hash` and `candidate_snapshot_hash` and naming every affected entity ID. `approval.approver` MUST be non-empty and MUST differ from `tx.author` (rejecting self-approval with `self_approval_forbidden`).
+- Changing only a function body does not require owner approval when contracts, signature and bounds are unchanged, provided all changed and transitively impacted obligations are freshly `VERIFIED` and non-vacuous and all required regression tests pass.
+- Commit checks `tx.status == Open`, `repo.current_hash == tx.base_snapshot_hash == expected_base_hash`, exact `validation.id`, recomputed candidate hash, `validation.policy_hash == hash(repo.policy)` and `validation.passed` before updating `repo`. Abort discards the draft and leaves base, history and stored evidence untouched.
+
+## D027 · M6 repository API and policy-weakening approval decisions
+
+**Accepted during M6.** Pin concrete `src/tx.rs` API shapes and governance details confirmed during independent testing:
+
+- `RegressionTest` uses `{ id, function, args, expected }`. `Repository` and `Transaction` keep fields private behind explicit accessors and mutators (`register_test`, `record_counterexample`, `evidence_for`, `set_evidence`, `begin(&mut self, author)`, `preview`, `validate`, `validate_with_policy`, `commit`, `abort`). `ValidationRecord.evidence_status` maps prior base evidence IDs to their `check_evidence` status against the candidate.
+- Unapproved policy weakening fails closed with `policy_weakened` (or `approval_required` when entities also need approval). `commit` allows a validated policy-weakened transaction (`policy_hash != hash(repo.policy)`) only when `diff.policy_weakened` is backed by a valid non-self owner `Approval` bound to exact base and candidate hashes and `passed == true`.
+- Any `update_bounds` op triggers `requires_approval`, including identical bounds, because it edits a type boundary.
+- `policy_weakened` currently checks `mode`, `allow_unknown` and `require_non_vacuous`; shrinking `protected_entities` in `validate_with_policy` is recorded as a limitation to address before multi-user governance.

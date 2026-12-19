@@ -433,3 +433,54 @@ verent apply SNAPSHOT.json OPERATIONS.json
 6. W7 fixture ([benchmarks/w7_refactor.json](../benchmarks/w7_refactor.json), `examples/w7_utility.{vrn,manifest.json}`): rename a shared utility called across multiple modules using `rename` — logical ID preserved, all caller local revisions unchanged, `impact` reports changed utility + unchanged callers as impacted + invalidated obligations, and source export/re-import with manifest reproduces the exact renamed snapshot.
 7. Closed API envelope rejects wrong `api_version`, unknown fields, duplicate keys, trailing data, and malformed JSON; `verent api` and `verent apply` CLI tests pass.
 8. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. No M6+ work.
+
+## 14. Transactions and governance (M6)
+
+### 14.1 Scope and compatibility
+
+M6 adds an in-memory transactional `Repository`, governance `Policy`, separate owner `Approval`, `SemanticDiff`, `ValidationRecord`, regression-test and counterexample replay, strict `commit`/`abort`, and the complete §10.1 ADC vertical-slice demo (`verent demo adc-slice`). Program schemas 1, 2 and 3, canonical bytes, hashes and all M1–M5 behaviours remain unchanged. No persistent database or multi-process service is included.
+
+### 14.2 Policy, approvals and governance checks
+
+- `PolicyMode`: `Strict` | `Exploratory`.
+- `Policy`: `{ mode, allow_unknown, require_non_vacuous, protected_entities }`.
+- `Approval`: `{ id, approver, base_snapshot_hash, candidate_snapshot_hash, approved_entities, rationale }`.
+
+Governance rules under a strict repository policy:
+- Changes requiring separate owner approval (`requires_approval`): `replace_contracts`, `update_signature`, `update_bounds`, `remove_entity`, or `rename` of an entity listed in `policy.protected_entities`.
+- Policy weakening (`policy_weakened`): validating with a candidate policy weaker than the repository's base policy (e.g., `mode: Exploratory`, `allow_unknown: true` when base is `false`, or `require_non_vacuous: false` when base is `true`).
+- Valid approval requirements: non-empty `approver != tx.author`, `base_snapshot_hash == tx.base_snapshot_hash`, `candidate_snapshot_hash == candidate.hash()`, and every entity in `requires_approval` included in `approved_entities`.
+- Failure diagnostic codes: `self_approval_forbidden`, `approval_required`, `stale_approval`, `policy_mismatch`, `policy_weakened`, `verification_failed`, `verification_unknown`, `vacuous_contract`, `test_failed`, `stale_base`, `stale_validation`, `invalid_transaction_state`.
+
+### 14.3 Transaction protocol
+
+1. `Repository::new(initial, policy)` stores immutable accepted snapshots keyed by hash, ordered `history`, per-snapshot evidence map, `regression_tests: Vec<RegressionTest>` and `recorded_counterexamples: Vec<Counterexample>`.
+2. `repo.begin(author)` opens an isolated `Transaction` bound to `repo.current_hash()`.
+3. `tx.apply(op)` / `tx.apply_batch(ops)` appends typed `EditOp`s to the draft without touching the repository.
+4. `repo.preview(&tx)` builds the detached candidate via `apply_edits` and returns a `SemanticDiff` (wrapping `ImpactReport`, plus `requires_approval`, `protected_changes`, `policy_weakened`).
+5. `repo.validate(&mut tx, options, approval)` (and `validate_with_policy` for explicit policy overrides) freshly validates the candidate via `verify_function` on every changed and transitively impacted function, checks prior base evidence for staleness via `check_evidence`, executes all registered `RegressionTest`s via M3 `execute`, replays any `recorded_counterexamples` against the candidate, checks governance rules and approvals, and binds the resulting `ValidationRecord` (`verent:validation:1\0`) to `tx_id`, `base_snapshot_hash`, `candidate_snapshot_hash`, `policy_hash` and `approval_id`.
+6. `repo.commit(&mut tx, validation_id, expected_base_hash)` rejects any non-open transaction (`invalid_transaction_state`), advanced base (`stale_base`), missing/mismatched/tampered validation ID or candidate hash (`stale_validation`), policy drift (`policy_mismatch`), or failed validation blockers. On success it appends the candidate to history, stores fresh evidence under the candidate hash, advances `current_hash` and marks `tx` `Committed`.
+7. `repo.abort(&mut tx)` marks `tx` `Aborted`, clears its draft validation, and leaves repository state byte-for-byte unchanged.
+
+### 14.4 Public API and CLI
+
+Crate-root exports from `src/tx.rs`:
+- `PolicyMode`, `Policy`, `Approval`, `RegressionTest`, `TestResult`, `CounterexampleReplay`, `SemanticDiff`, `ValidationRecord`, `TxStatus`, `Transaction`, `Repository`
+
+CLI demo (preserving `verent demo add` untouched):
+```sh
+verent demo adc-slice
+```
+Demonstrates all 10 steps of draft §10.1 end to end: import verified ADC, query contract/types by ID, verify baseline, propose constant-zero body in a draft transaction, confirm type-check passes while verification fails with replayed counterexample (`4095 -> 0`, expected `3300`), confirm strict commit is rejected and abort leaves base intact, apply correct implementation in a new transaction, validate against contracts + endpoint tests + strict policy and commit, rename `adc_to_mv` to `sample_to_mv` with separate owner approval while preserving `fn_adc_to_mv` and caller edges, export `.vrn` + manifest, restore to a fresh `Snapshot`, and reproduce all `VERIFIED` obligations.
+
+### 14.5 M6 acceptance gates
+
+1. Preserve all M1–M5 tests, hashes and CLI behaviours unchanged.
+2. Preview diff, strict validation and commit/abort lifecycle: valid body edit commits cleanly, advances history, preserves parent snapshot, and stores fresh candidate evidence.
+3. Rejection gates: invalid edits, `DISPROVED` obligations, `UNKNOWN` obligations (under strict policy), vacuous contracts, failing regression tests, stale base (interleaved commit), stale/wrong `validation_id`, double-commit, commit-after-abort, and policy tampering all fail closed with base unchanged.
+4. Governance gates: contract/signature/bounds/removal/protected-rename edits without approval fail with `approval_required`; self-approval (`approver == author`) fails with `self_approval_forbidden`; approval bound to wrong base/candidate fails with `stale_approval`; policy weakening (`allow_unknown: true`, `require_non_vacuous: false`, `Exploratory`) fails unless separately owner-approved; valid separate owner approval allows commit.
+5. Evidence invalidation & regression replay: prior evidence becomes `STALE` after body/contract/bound/callee edits; recorded counterexample replays `true` against faulty candidate and `false` against repaired candidate.
+6. Abort leaves base snapshot hash, canonical bytes, history and stored evidence unchanged.
+7. Export/restore after commit reproduces canonical bytes, hashes, IDs and fresh `VERIFIED` obligations.
+8. `verent demo adc-slice` succeeds (exit 0) demonstrating all 10 §10.1 steps.
+9. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. Stop after M6; M7 requires explicit approval.

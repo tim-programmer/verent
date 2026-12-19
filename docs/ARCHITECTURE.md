@@ -135,7 +135,15 @@ The interpreter charges before each function, statement and expression. In the A
 - Edits (`apply_edits`) clone a detached `Program`, verify `expected_entity_revision` against the base snapshot (`stale_revision`), reject same-entity duplicate edits in a batch (`duplicate_edit`), recompute record and root schemas (`1`/`2`/`3`), and validate through `Snapshot::accept`. `analyze_impact` computes entity changes, transitive reverse-dependency impact (including unchanged callers whose callee changed), and sorted `invalidated_obligations`.
 - `handle_api_json` enforces the closed `api_version: 1` envelope, rejects mismatched snapshot hashes (`stale_snapshot`), and dispatches `list_symbols`, `describe`, `dependencies`, `get_context`, `impact` and `apply`. The CLI exposes `verent api` (file or `-` stdin) and `verent apply`.
 
-## 8. Trust and future extension
+## 8. Transactions and governance
+
+[src/tx.rs](../src/tx.rs) adds an in-memory `Repository`, draft `Transaction`, governance `Policy`, separate owner `Approval`, `SemanticDiff` and `ValidationRecord` (`verent:validation:1\0`) without altering program schemas (1–3).
+
+- `Repository` retains accepted snapshots by hash, ordered `history`, per-snapshot `Evidence`, `RegressionTest` cases and recorded `Counterexample` values. `begin` creates an isolated `Transaction` pinned to `current_hash`. `apply` / `apply_batch` append typed `EditOp`s and clear any stale `last_validation`.
+- `preview` returns a `SemanticDiff` (wrapping `analyze_impact` plus `requires_approval`, `protected_changes` and `policy_weakened`). `validate` / `validate_with_policy` rebuild the candidate, freshly verify every changed and transitively impacted function, check prior base evidence via `check_evidence`, run regression tests, replay recorded counterexamples, enforce strict policy and separate non-self owner approval, and bind the resulting `ValidationRecord` to exact base/candidate/policy hashes.
+- `commit` rechecks open status, base head, validation ID, recomputed candidate hash, policy match (or approved weakening) and empty blockers before updating the repository. `abort` marks the transaction aborted and leaves repository state unchanged. [examples/adc_slice/demo.rs](../examples/adc_slice/demo.rs) (`verent demo adc-slice`) runs the complete 10-step §10.1 vertical slice end to end.
+
+## 9. Trust and future extension
 
 The validation boundary trusts Rust, the locked serialization and digest libraries, local validation logic and available host resources. Wire input is untrusted. Computed indexes and fingerprints never come from a document. The library gives no tamper authentication, persistent ID registry, concurrency control, remote isolation or storage durability. All author-supplied IDs require checking in each candidate. Programs can only select the interpreter’s scalar operations. They cannot issue host commands or access files, devices or network resources. The CLI reads the requested files before evaluation.
 

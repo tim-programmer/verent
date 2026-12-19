@@ -1,3 +1,5 @@
+#[path = "../examples/adc_slice/demo.rs"]
+mod adc_slice_demo;
 #[path = "../examples/add/demo.rs"]
 mod demo;
 mod run_args;
@@ -30,7 +32,8 @@ fn help() {
     println!("Designed for machines. Readable by humans.");
     println!();
     println!("Usage:");
-    println!("  verent demo add  Demonstrate the scalar semantic kernel");
+    println!("  verent demo add        Demonstrate the scalar semantic kernel");
+    println!("  verent demo adc-slice  Demonstrate the M0-M6 ADC vertical slice");
     println!("  verent import SOURCE.vrn [MANIFEST.json]");
     println!("  verent export SNAPSHOT.json SOURCE.vrn MANIFEST.json");
     println!("  verent inspect SNAPSHOT.json");
@@ -243,6 +246,9 @@ fn run(args: &[OsString]) -> Result<bool, Failure> {
         [flag] if flag == "--version" => println!("verent {}", env!("CARGO_PKG_VERSION")),
         [command, example] if command == "demo" && example == "add" => {
             demo::run().map_err(|err| diagnostic("demo", "/", err.to_string()))?;
+        }
+        [command, example] if command == "demo" && example == "adc-slice" => {
+            adc_slice_demo::run().map_err(|err| diagnostic("demo", "/", err.to_string()))?;
         }
         [command, source] if command == "import" => import(Path::new(source), None)?,
         [command, source, manifest] if command == "import" => {
