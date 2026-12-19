@@ -16,7 +16,7 @@ The historical [§10 plan](AI_NATIVE_LANGUAGE_SPEC_v0.1.md#10-milestone-plan) de
 
 ## M3 · Execution and safety
 
-**In progress.** Depends on M1. M2 is complete. Deliver a bounded reference interpreter, checked integer arithmetic, conditionals, pure calls, refinements and explicit faults. Require W1 and W2 execution, passing boundary and invalid arithmetic fixtures, no silent wrap and a working execution budget.
+**Accepted 2026-12-19.** Depends on M1. M2 is complete. Deliver a bounded reference interpreter, checked integer arithmetic, conditionals, pure calls, refinements and explicit faults. Require W1 and W2 execution, passing boundary and invalid arithmetic fixtures, no silent wrap and a working execution budget. [M3 evidence](STATUS.md#6-m3-evidence) records W1 and W2 end-to-end execution, `verent run`, schema-2 round trips and all 126 tests passing in both debug and release.
 
 ## M4 · Contracts and verifier
 

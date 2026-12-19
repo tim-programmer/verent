@@ -6,7 +6,7 @@ Verent 0.1.0 · repository and CLI `verent` · source extension `.vrn`
 
 Verent is a programming system for AI authors and human reviewers. Its Rust kernel works directly with a structured program. References use stable logical IDs so a caller can survive a callee rename without a source rewrite.
 
-**M0 through M2 are complete. M3 is in progress.** The kernel checks structure, scope and scalar types, then produces immutable snapshots. The source view supports import, export and inspection. A bounded reference interpreter evaluates scalar functions and reports checked faults. Formal verification remains future work. See [current results and limitations](docs/STATUS.md).
+**M0 through M3 are accepted.** The kernel checks structure, scope and scalar types, then produces immutable snapshots. The source view supports import, export and inspection. A bounded reference interpreter evaluates scalar functions and reports checked faults. Formal verification remains future work. See [current results and limitations](docs/STATUS.md).
 
 ## 1. Build and test
 

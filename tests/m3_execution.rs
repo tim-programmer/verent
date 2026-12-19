@@ -5,10 +5,10 @@ mod support;
 use serde_json::Value as Json;
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
-use support::{binary, call, function, int, module, primitive};
+use support::{binary, call, function, int, module, named, primitive};
 use verent::{
-    execute, export_source, import_source, Execution, Fault, Op, Primitive, Snapshot, Stmt, Value,
+    execute, export_source, import_source, Bounds, Execution, Fault, Op, Primitive, Program,
+    Snapshot, Stmt, TypeDef, Value,
 };
 
 fn source(text: &str) -> Snapshot {
@@ -89,9 +89,15 @@ fn w1_actual_adc_example_meets_every_public_oracle_case() {
         assert_eq!(actual.steps, 8);
         results.push(value);
     }
+    assert_eq!(results.len(), 4096);
     assert_eq!(results[0], 0);
     assert_eq!(results[4095], 3300);
-    assert!(results.windows(2).all(|pair| pair[0] <= pair[1]));
+    let mut adjacent_pairs = 0usize;
+    for pair in results.windows(2) {
+        assert!(pair[0] <= pair[1], "monotonicity violated: {pair:?}");
+        adjacent_pairs += 1;
+    }
+    assert_eq!(adjacent_pairs, 4095);
     let oracle: Json = serde_json::from_str(include_str!("../benchmarks/w1_adc.json")).unwrap();
     for pair in oracle["oracle"]["examples"].as_array().unwrap() {
         let sample = pair[0].as_u64().unwrap() as usize;
@@ -117,6 +123,11 @@ fn w1_actual_adc_example_meets_every_public_oracle_case() {
             "invalid_value",
         );
     }
+    for wrong in [integer(Primitive::U32, 0), Value::Bool(false), Value::Unit] {
+        let actual = fault(&snapshot, function, &[wrong], 8, "type_mismatch");
+        assert_eq!(actual.steps, 1);
+        assert_eq!(actual.function, function);
+    }
     assert_eq!(snapshot.canonical_json(), before);
     // Export through the actual projection and replay a boundary after restore.
     let (text, manifest) = export_source(&snapshot).unwrap();
@@ -130,14 +141,20 @@ fn w1_actual_adc_example_meets_every_public_oracle_case() {
 
 #[test]
 fn w2_actual_counter_example_meets_both_policies_at_every_input() {
+    let oracle: Json = serde_json::from_str(include_str!("../benchmarks/w2_counter.json")).unwrap();
+    let module_name = oracle["module"].as_str().unwrap();
+    let min = i128::from(oracle["input"]["min"].as_u64().unwrap());
+    let max = i128::from(oracle["input"]["max"].as_u64().unwrap());
+    assert_eq!((min, max), (0, 255));
     let snapshot = example("counter.vrn");
     for name in ["next_saturating", "next_wrapping"] {
-        let function = id(&snapshot, "sequence", name);
-        for input in 0i128..=255 {
+        let function = id(&snapshot, module_name, name);
+        let mut results = Vec::new();
+        for input in min..=max {
             let expected = if name == "next_saturating" {
-                (input + 1).min(255)
+                (input + 1).min(max)
             } else {
-                (input + 1) % 256
+                (input + 1) % (max + 1)
             };
             let actual = eval(
                 &snapshot,
@@ -150,8 +167,24 @@ fn w2_actual_counter_example_meets_both_policies_at_every_input() {
                 integer(Primitive::U8, expected),
                 "{name}({input})"
             );
+            // Independently derived from §11.2:
+            // - 255 path: entry(1) + return(1) + if(1) + eq(1) + read(1) + 255(1) + then_lit(1) = 7
+            // - non-255 path: entry(1) + return(1) + if(1) + eq(1) + read(1) + 255(1) + add(1) + read(1) + 1(1) = 9
+            let expected_steps = if input == 255 { 7 } else { 9 };
+            assert_eq!(actual.steps, expected_steps, "{name}({input}) steps");
+            results.push(actual.value);
         }
-        for invalid in [-1, 256] {
+        assert_eq!(results.len(), 256);
+        assert_eq!(results[0], integer(Primitive::U8, 1));
+        assert_eq!(results[254], integer(Primitive::U8, 255));
+        assert_eq!(
+            results[255],
+            integer(
+                Primitive::U8,
+                if name == "next_saturating" { 255 } else { 0 }
+            )
+        );
+        for invalid in [-1, 256, i128::MIN, i128::MAX] {
             fault(
                 &snapshot,
                 function,
@@ -160,15 +193,20 @@ fn w2_actual_counter_example_meets_both_policies_at_every_input() {
                 "invalid_value",
             );
         }
+        for wrong in [integer(Primitive::U16, 0), Value::Bool(false), Value::Unit] {
+            fault(&snapshot, function, &[wrong], 100_000, "type_mismatch");
+        }
     }
     let ordinary = source("module m; fn inc(x:u8)->u8 { return x+1; }");
-    fault(
+    let overflow_code = oracle["oracle"]["ordinary_add_at_max"].as_str().unwrap();
+    let ordinary_fault = fault(
         &ordinary,
         id(&ordinary, "m", "inc"),
         &[integer(Primitive::U8, 255)],
         5,
-        "overflow",
+        overflow_code,
     );
+    assert_eq!(ordinary_fault.steps, 5);
     let (text, manifest) = export_source(&snapshot).unwrap();
     let restored = import_source(&text, Some(&manifest)).unwrap();
     assert_eq!(restored.canonical_json(), snapshot.canonical_json());
@@ -645,4 +683,495 @@ fn refinement_checks_on_external_and_internal_params_lets_and_returns() {
         integer(Primitive::I16, -2),
         3,
     );
+}
+
+fn binary_call_dag(levels: usize) -> Snapshot {
+    let mut functions = Vec::with_capacity(levels + 1);
+    functions.push(function(
+        "f_0",
+        "m",
+        "f0",
+        vec![],
+        primitive(Primitive::U8),
+        vec![Stmt::Return(int(Primitive::U8, "0"))],
+    ));
+    for level in 1..=levels {
+        let prev = format!("f_{}", level - 1);
+        functions.push(function(
+            &format!("f_{level}"),
+            "m",
+            &format!("f{level}"),
+            vec![],
+            primitive(Primitive::U8),
+            vec![Stmt::Return(binary(
+                Op::Add,
+                call(&prev, vec![]),
+                call(&prev, vec![]),
+            ))],
+        ));
+    }
+    Snapshot::accept(Program {
+        schema: 1,
+        modules: vec![module("m", "m", &[])],
+        types: vec![],
+        functions,
+    })
+    .expect("valid binary call DAG")
+}
+
+fn linear_call_chain(depth: usize, refined_leaf_param: bool) -> Snapshot {
+    let mut types = Vec::new();
+    let mut functions = Vec::with_capacity(depth);
+    let mut schema = 1;
+    for level in 0..depth {
+        let fid = format!("c_{level}");
+        let name = format!("c{level}");
+        if level + 1 == depth {
+            let params = if refined_leaf_param {
+                schema = 2;
+                types.push(TypeDef {
+                    schema: 2,
+                    id: "t_range".into(),
+                    module: "m".into(),
+                    name: "Range".into(),
+                    repr: Primitive::U8,
+                    bounds: Some(Bounds {
+                        min: "10".into(),
+                        max: "20".into(),
+                    }),
+                });
+                vec![support::binding("p_x", "x", named("t_range"))]
+            } else {
+                vec![]
+            };
+            functions.push(function(
+                &fid,
+                "m",
+                &name,
+                params,
+                primitive(Primitive::U8),
+                vec![Stmt::Return(int(Primitive::U8, "42"))],
+            ));
+        } else {
+            let callee = format!("c_{}", level + 1);
+            let args = if refined_leaf_param && level + 2 == depth {
+                vec![int(Primitive::U8, "0")]
+            } else {
+                vec![]
+            };
+            functions.push(function(
+                &fid,
+                "m",
+                &name,
+                vec![],
+                primitive(Primitive::U8),
+                vec![Stmt::Return(call(&callee, args))],
+            ));
+        }
+    }
+    Snapshot::accept(Program {
+        schema,
+        modules: vec![module("m", "m", &[])],
+        types,
+        functions,
+    })
+    .expect("valid linear call chain")
+}
+
+#[test]
+fn widen_and_convert_boundary_matrix_and_exhaustive_eight_bit() {
+    let mut text = String::from("module m;\n");
+    for (src_tag, _, src_bits, src_signed) in INTEGER_TYPES {
+        let (src_min, src_max) = limits(src_bits, src_signed);
+        for (dst_tag, _, dst_bits, dst_signed) in INTEGER_TYPES {
+            let (dst_min, dst_max) = limits(dst_bits, dst_signed);
+            text.push_str(&format!(
+                "fn convert_{src_tag}_{dst_tag}(x:{src_tag})->{dst_tag} {{ return convert<{dst_tag}>(x); }}\n"
+            ));
+            // Per §11.1 / D019 (A7), domain containment is inclusive, so identity
+            // widenings `widen<T>(x: T)` are accepted alongside strictly wider pairs.
+            if src_min >= dst_min && src_max <= dst_max {
+                text.push_str(&format!(
+                    "fn widen_{src_tag}_{dst_tag}(x:{src_tag})->{dst_tag} {{ return widen<{dst_tag}>(x); }}\n"
+                ));
+            }
+        }
+    }
+    text.push_str(
+        "
+        type Small = u8 where 10 <= value <= 20;
+        type Narrow = u16 where value <= 100;
+        fn convert_to_small(x:u16)->Small { return convert<u8>(x); }
+        fn convert_let_small(x:u16)->u8 { let s:Small = convert<u8>(x); return 15u8; }
+        fn widen_to_narrow(x:u8)->Narrow { return widen<u16>(x); }
+    ",
+    );
+    let snapshot = source(&text);
+
+    for (src_tag, src_ty, src_bits, src_signed) in INTEGER_TYPES {
+        let (src_min, src_max) = limits(src_bits, src_signed);
+        for (dst_tag, dst_ty, dst_bits, dst_signed) in INTEGER_TYPES {
+            let (dst_min, dst_max) = limits(dst_bits, dst_signed);
+            let mut values = vec![
+                src_min,
+                src_min.saturating_add(1),
+                -1,
+                0,
+                1,
+                src_max.saturating_sub(1),
+                src_max,
+                dst_min.saturating_sub(1),
+                dst_min,
+                dst_max,
+                dst_max.saturating_add(1),
+            ];
+            values.retain(|v| (src_min..=src_max).contains(v));
+            values.sort_unstable();
+            values.dedup();
+            let conv_id = id(&snapshot, "m", &format!("convert_{src_tag}_{dst_tag}"));
+            for &x in &values {
+                if (dst_min..=dst_max).contains(&x) {
+                    let actual = eval(&snapshot, conv_id, &[integer(src_ty, x)], 4);
+                    assert_eq!(actual.value, integer(dst_ty, x));
+                    assert_eq!(actual.steps, 4);
+                } else {
+                    let failure = fault(&snapshot, conv_id, &[integer(src_ty, x)], 4, "conversion");
+                    assert_eq!(failure.function, conv_id);
+                    assert_eq!(failure.steps, 4);
+                }
+            }
+            if src_min >= dst_min && src_max <= dst_max {
+                let widen_id = id(&snapshot, "m", &format!("widen_{src_tag}_{dst_tag}"));
+                for &x in &values {
+                    let actual = eval(&snapshot, widen_id, &[integer(src_ty, x)], 4);
+                    assert_eq!(actual.value, integer(dst_ty, x));
+                    assert_eq!(actual.steps, 4);
+                }
+            }
+        }
+    }
+
+    // Exhaustive 8-bit conversions into selected targets.
+    for (src_tag, src_ty, src_min, src_max) in [
+        ("u8", Primitive::U8, 0i128, 255i128),
+        ("i8", Primitive::I8, -128i128, 127i128),
+    ] {
+        for (dst_tag, dst_ty, dst_min, dst_max) in [
+            ("u8", Primitive::U8, 0i128, 255i128),
+            ("i8", Primitive::I8, -128i128, 127i128),
+            ("u16", Primitive::U16, 0i128, 65_535i128),
+            ("u64", Primitive::U64, 0i128, i128::from(u64::MAX)),
+        ] {
+            let conv_id = id(&snapshot, "m", &format!("convert_{src_tag}_{dst_tag}"));
+            for x in src_min..=src_max {
+                if (dst_min..=dst_max).contains(&x) {
+                    assert_eq!(
+                        eval(&snapshot, conv_id, &[integer(src_ty, x)], 4).value,
+                        integer(dst_ty, x)
+                    );
+                } else {
+                    assert_eq!(
+                        fault(&snapshot, conv_id, &[integer(src_ty, x)], 4, "conversion").steps,
+                        4
+                    );
+                }
+            }
+        }
+    }
+
+    // Conversion vs refinement boundary ordering.
+    let conv_small = id(&snapshot, "m", "convert_to_small");
+    assert_eq!(
+        fault(
+            &snapshot,
+            conv_small,
+            &[integer(Primitive::U16, 256)],
+            4,
+            "conversion"
+        )
+        .steps,
+        4
+    );
+    assert_eq!(
+        fault(
+            &snapshot,
+            conv_small,
+            &[integer(Primitive::U16, 5)],
+            4,
+            "refinement"
+        )
+        .steps,
+        4
+    );
+    result(
+        &snapshot,
+        "convert_to_small",
+        &[integer(Primitive::U16, 15)],
+        integer(Primitive::U8, 15),
+        4,
+    );
+    let conv_let = id(&snapshot, "m", "convert_let_small");
+    assert_eq!(
+        fault(
+            &snapshot,
+            conv_let,
+            &[integer(Primitive::U16, 256)],
+            6,
+            "conversion"
+        )
+        .steps,
+        4
+    );
+    assert_eq!(
+        fault(
+            &snapshot,
+            conv_let,
+            &[integer(Primitive::U16, 5)],
+            6,
+            "refinement"
+        )
+        .steps,
+        4
+    );
+    result(
+        &snapshot,
+        "convert_let_small",
+        &[integer(Primitive::U16, 15)],
+        integer(Primitive::U8, 15),
+        6,
+    );
+    let widen_narrow = id(&snapshot, "m", "widen_to_narrow");
+    assert_eq!(
+        fault(
+            &snapshot,
+            widen_narrow,
+            &[integer(Primitive::U8, 101)],
+            4,
+            "refinement"
+        )
+        .steps,
+        4
+    );
+    result(
+        &snapshot,
+        "widen_to_narrow",
+        &[integer(Primitive::U8, 100)],
+        integer(Primitive::U16, 100),
+        4,
+    );
+
+    // Invalid non-widening widenings and non-integer targets/operands fail validation.
+    for invalid in [
+        "module m; fn f(x:u8)->i8 { return widen<i8>(x); }",
+        "module m; fn f(x:i8)->u8 { return widen<u8>(x); }",
+        "module m; fn f(x:i8)->u64 { return widen<u64>(x); }",
+        "module m; fn f(x:u64)->i64 { return widen<i64>(x); }",
+        "module m; fn f(x:u16)->u8 { return widen<u8>(x); }",
+        "module m; fn f(x:u32)->i32 { return widen<i32>(x); }",
+        "module m; fn f(x:i64)->u64 { return widen<u64>(x); }",
+        "module m; fn f(x:i32)->u32 { return widen<u32>(x); }",
+        "module m; fn f(x:u8)->bool { return widen<bool>(x); }",
+        "module m; fn f(x:u8)->unit { return convert<unit>(x); }",
+        "module m; fn f(x:bool)->u32 { return widen<u32>(x); }",
+    ] {
+        assert!(
+            import_source(invalid, None).is_err(),
+            "unexpectedly accepted: {invalid}"
+        );
+    }
+}
+
+#[test]
+fn precise_budgets_across_calls_lets_branches_and_global_cap() {
+    let snapshot = source(
+        "
+        module m;
+        fn callee()->u8 { return 1u8; }
+        fn caller()->u8 { return callee(); }
+        fn with_let()->u8 { let x:u8 = 1u8; return x; }
+        fn branch(flag:bool)->u8 { return if flag { 7 } else { 8 }; }
+        fn short_and(a:bool,b:bool)->bool { return a && b; }
+        fn do_widen(x:u8)->u16 { return widen<u16>(x); }
+        fn do_convert(x:u16)->u8 { return convert<u8>(x); }
+    ",
+    );
+    let caller = id(&snapshot, "m", "caller");
+    let callee = id(&snapshot, "m", "callee");
+    for budget in 0..6 {
+        let failure = fault(&snapshot, caller, &[], budget, "budget");
+        assert_eq!(failure.steps, budget);
+        // Entry failure for `callee` at step 3 names the attempted callee.
+        let expected_fn = if budget < 3 { caller } else { callee };
+        assert_eq!(failure.function, expected_fn, "budget {budget}");
+    }
+    let ok = eval(&snapshot, caller, &[], 6);
+    assert_eq!(ok.value, integer(Primitive::U8, 1));
+    assert_eq!(ok.steps, 6);
+
+    for (name, args, exact, expected) in [
+        ("with_let", vec![], 5, integer(Primitive::U8, 1)),
+        (
+            "branch",
+            vec![Value::Bool(true)],
+            5,
+            integer(Primitive::U8, 7),
+        ),
+        (
+            "branch",
+            vec![Value::Bool(false)],
+            5,
+            integer(Primitive::U8, 8),
+        ),
+        (
+            "short_and",
+            vec![Value::Bool(false), Value::Bool(true)],
+            4,
+            Value::Bool(false),
+        ),
+        (
+            "short_and",
+            vec![Value::Bool(true), Value::Bool(false)],
+            5,
+            Value::Bool(false),
+        ),
+        (
+            "do_widen",
+            vec![integer(Primitive::U8, 9)],
+            4,
+            integer(Primitive::U16, 9),
+        ),
+        (
+            "do_convert",
+            vec![integer(Primitive::U16, 9)],
+            4,
+            integer(Primitive::U8, 9),
+        ),
+    ] {
+        let fid = id(&snapshot, "m", name);
+        for budget in 0..exact {
+            let failure = fault(&snapshot, fid, &args, budget, "budget");
+            assert_eq!(failure.steps, budget, "{name} budget {budget}");
+            assert_eq!(failure.function, fid);
+        }
+        result(&snapshot, name, &args, expected, exact);
+    }
+
+    // Closed-form step count for binary DAG f_k() = f_{k-1}() + f_{k-1}(): 8 * 2^k - 5.
+    let dag = binary_call_dag(17);
+    for k in 0..=4 {
+        let expected_steps = 8 * (1u64 << k) - 5;
+        let fid = format!("f_{k}");
+        let ok = eval(&dag, &fid, &[], expected_steps);
+        assert_eq!(ok.value, integer(Primitive::U8, 0));
+        assert_eq!(ok.steps, expected_steps);
+        assert_eq!(
+            fault(&dag, &fid, &[], expected_steps - 1, "budget").steps,
+            expected_steps - 1
+        );
+    }
+    let steps_16 = 8 * (1u64 << 16) - 5; // 524,283
+    assert_eq!(eval(&dag, "f_16", &[], steps_16).steps, steps_16);
+    assert_eq!(
+        fault(&dag, "f_16", &[], steps_16 - 1, "budget").steps,
+        steps_16 - 1
+    );
+    // f_17 requires 1,048,571 steps; global budget must clamp at 1,000,000.
+    let baseline = fault(&dag, "f_17", &[], 1_000_000, "budget");
+    assert_eq!(baseline.steps, 1_000_000);
+    assert!(dag
+        .program()
+        .functions
+        .iter()
+        .any(|f| f.id == baseline.function));
+    for requested in [1_500_000, u64::MAX] {
+        let capped = execute(&dag, "f_17", &[], requested).expect_err("must cap at 1,000,000");
+        assert_eq!(capped.code, "budget");
+        assert_eq!(capped.steps, 1_000_000);
+        assert_eq!(capped.function, baseline.function);
+    }
+}
+
+#[test]
+fn call_depth_limit_1024_and_no_host_stack_overflow() {
+    let ok_chain = linear_call_chain(1_024, false);
+    let ok = eval(&ok_chain, "c_0", &[], 10_000);
+    assert_eq!(ok.value, integer(Primitive::U8, 42));
+    assert_eq!(ok.steps, 1_024 * 3);
+
+    let too_deep = linear_call_chain(1_025, false);
+    // Call depth is checked before charging entry of c_1024 (step 3073).
+    let failure = fault(&too_deep, "c_0", &[], 1_024 * 3, "call_depth");
+    assert_eq!(failure.function, "c_1024");
+    assert_eq!(failure.steps, 1_024 * 3);
+
+    // Call depth also precedes parameter refinement checks on c_1024.
+    let refined_deep = linear_call_chain(1_025, true);
+    let refined_failure = fault(&refined_deep, "c_0", &[], 1_024 * 3 + 1, "call_depth");
+    assert_eq!(refined_failure.function, "c_1024");
+    assert_eq!(refined_failure.steps, 1_024 * 3 + 1);
+}
+
+#[test]
+fn refinement_fault_attribution_local_isolation_and_determinism() {
+    let snapshot = source(
+        "
+        module m;
+        type Small = u8 where 1 <= value <= 5;
+        fn raw_six()->u8 { return 6u8; }
+        fn bad_callee_ret()->Small { return 6u8; }
+        fn caller_let()->u8 { let x:Small = raw_six(); return x; }
+        fn caller_ret()->Small { return raw_six(); }
+        fn caller_delegates()->Small { return bad_callee_ret(); }
+        fn helper(x:u8)->u8 { let t:u8 = x + 10; return t; }
+        fn both()->u8 { return helper(1) + helper(2); }
+    ",
+    );
+    let let_fault = fault(
+        &snapshot,
+        id(&snapshot, "m", "caller_let"),
+        &[],
+        100,
+        "refinement",
+    );
+    assert_eq!(let_fault.function, id(&snapshot, "m", "caller_let"));
+
+    let ret_fault = fault(
+        &snapshot,
+        id(&snapshot, "m", "caller_ret"),
+        &[],
+        100,
+        "refinement",
+    );
+    assert_eq!(ret_fault.function, id(&snapshot, "m", "caller_ret"));
+
+    let callee_fault = fault(
+        &snapshot,
+        id(&snapshot, "m", "caller_delegates"),
+        &[],
+        100,
+        "refinement",
+    );
+    assert_eq!(callee_fault.function, id(&snapshot, "m", "bad_callee_ret"));
+
+    // Passing function name instead of ID must fail with unknown_function at 0 steps.
+    let by_name = fault(&snapshot, "both", &[], 100, "unknown_function");
+    assert_eq!(by_name.function, "both");
+    assert_eq!(by_name.steps, 0);
+
+    let first = eval(&snapshot, id(&snapshot, "m", "both"), &[], 100);
+    let second = eval(&snapshot, id(&snapshot, "m", "both"), &[], 100);
+    assert_eq!(first.value, integer(Primitive::U8, 23));
+    assert_eq!(first.value, second.value);
+    assert_eq!(first.steps, second.steps);
+    let repeat_fault = fault(
+        &snapshot,
+        id(&snapshot, "m", "caller_let"),
+        &[],
+        100,
+        "refinement",
+    );
+    assert_eq!(repeat_fault.code, let_fault.code);
+    assert_eq!(repeat_fault.function, let_fault.function);
+    assert_eq!(repeat_fault.steps, let_fault.steps);
+    assert_eq!(repeat_fault.message, let_fault.message);
 }

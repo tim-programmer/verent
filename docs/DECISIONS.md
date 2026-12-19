@@ -73,3 +73,13 @@ This log preserves the context for the [current specification](SPECIFICATION.md)
 ## D018 · Concrete sequence-counter workload
 
 **Accepted design for M3.** The draft defines W2's policies without a width. Use u8 for a complete finite input sweep and implement both policies through branch selection. This avoids adding exceptional arithmetic primitives or permitting implicit overflow. At the upper endpoint the saturating function stays at 255 and the wrapping function returns 0. Ordinary addition of one must still fault there. Separate arithmetic boundary cases cover larger widths.
+
+## D019 · CLI execution invocation and error classification
+
+**Accepted during M3.** Specification §11 leaves several CLI and widening edge cases open; fix them explicitly rather than relying on implicit behaviour.
+
+- Accept `--steps N` only immediately after `MODULE.FUNCTION`, with `N` a canonical unsigned decimal within `u64`. Values above `1_000_000` are accepted and clamped per §11.2. `N = 0` produces a `budget` fault at 0 steps. Missing or malformed `--steps` values produce a `usage` diagnostic. Other flag placements and spellings are unspecified and not supported.
+- Emit CLI setup failures as closed `Diagnostic` JSON on stderr (exit status 1) with `/run/...` paths: malformed target or flag (`usage`), unresolvable or non-function `MODULE.FUNCTION` (`unknown_reference`), wrong argument count (`arity`), non-canonical or wrong-kind argument spelling (`invalid_literal`), non-UTF-8 arguments (`decode`) and file or write failures (`io`).
+- Classify integer CLI arguments by spelling, not carrier width. Any canonically spelled integer (`0|-?[1-9][0-9]*`) for an integer parameter is forwarded to `execute`; values outside the primitive domain — including magnitudes beyond `i128` — report `Fault` (`invalid_value` at step 1 after entry charge). Refinement violations report `Fault` (`refinement`).
+- Write `verent run` success output as compact JSON followed by one LF to stdout, flushed explicitly (matching `inspect` and M2-D02). Emit `Fault` JSON on stderr in §11.2 field order (`code`, `function`, `steps`, `message`) with one LF.
+- Interpret §11.1 domain containment for `widen<T>(expr)` inclusively so identity widening (`widen<T>(x: T)`) is accepted.

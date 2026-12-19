@@ -1,0 +1,9 @@
+module sequence;
+
+fn next_saturating(current: u8) -> u8 {
+    return if current == 255u8 { 255u8 } else { current + 1u8 };
+}
+
+fn next_wrapping(current: u8) -> u8 {
+    return if current == 255u8 { 0u8 } else { current + 1u8 };
+}

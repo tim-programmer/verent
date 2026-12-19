@@ -1,14 +1,28 @@
 #[path = "../examples/add/demo.rs"]
 mod demo;
+mod run_args;
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use verent::{
-    export_source, import_source, Diagnostic, Snapshot, MAX_JSON_BYTES, MAX_MANIFEST_BYTES,
-    MAX_SOURCE_BYTES,
+    execute, export_source, import_source, Diagnostic, Fault, Snapshot, MAX_JSON_BYTES,
+    MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES,
 };
+
+/// A command failure: setup diagnostics or evaluator faults, both reported
+/// as JSON on stderr with a nonzero exit status.
+enum Failure {
+    Diagnostic(Diagnostic),
+    Fault(Fault),
+}
+
+impl From<Diagnostic> for Failure {
+    fn from(error: Diagnostic) -> Self {
+        Self::Diagnostic(error)
+    }
+}
 
 fn help() {
     println!("Verent {}", env!("CARGO_PKG_VERSION"));
@@ -19,6 +33,13 @@ fn help() {
     println!("  verent import SOURCE.vrn [MANIFEST.json]");
     println!("  verent export SNAPSHOT.json SOURCE.vrn MANIFEST.json");
     println!("  verent inspect SNAPSHOT.json");
+    println!("  verent run SNAPSHOT.json MODULE.FUNCTION [--steps N] [ARG ...]");
+    println!("      Execute a function; ARG is a decimal, true, false or ().");
+    println!(
+        "      Default {} steps, capped at {}.",
+        run_args::DEFAULT_STEPS,
+        verent::MAX_STEPS
+    );
     println!("  verent --version");
     println!("  verent --help");
 }
@@ -130,7 +151,23 @@ fn inspect(path: &Path) -> Result<(), Diagnostic> {
         .map_err(|err| diagnostic("io", "/stdout", err.to_string()))
 }
 
-fn run(args: &[OsString]) -> Result<(), Diagnostic> {
+fn run_function(path: &Path, args: &[OsString]) -> Result<(), Failure> {
+    let invocation = run_args::parse_invocation(args)?;
+    let snapshot = read_snapshot(path)?;
+    let function = run_args::resolve(&snapshot, invocation.module, invocation.function)?;
+    let values = run_args::arguments(&snapshot, function, invocation.args)?;
+    let execution =
+        execute(&snapshot, &function.id, &values, invocation.steps).map_err(Failure::Fault)?;
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &execution)
+        .map_err(|err| diagnostic("io", "/stdout", err.to_string()))?;
+    writeln!(stdout)
+        .and_then(|()| stdout.flush())
+        .map_err(|err| diagnostic("io", "/stdout", err.to_string()))?;
+    Ok(())
+}
+
+fn run(args: &[OsString]) -> Result<(), Failure> {
     match args {
         [] => help(),
         [flag] if flag == "--help" => help(),
@@ -146,12 +183,15 @@ fn run(args: &[OsString]) -> Result<(), Diagnostic> {
             export(Path::new(snapshot), Path::new(source), Path::new(manifest))?
         }
         [command, snapshot] if command == "inspect" => inspect(Path::new(snapshot))?,
+        [command, snapshot, rest @ ..] if command == "run" => {
+            run_function(Path::new(snapshot), rest)?
+        }
         _ => {
-            return Err(diagnostic(
+            return Err(Failure::Diagnostic(diagnostic(
                 "usage",
                 "/",
                 "Unknown arguments. Run verent --help for usage.",
-            ))
+            )))
         }
     }
     Ok(())
@@ -161,9 +201,12 @@ fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match run(&args) {
         Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(error) => {
+        Err(failure) => {
             let mut stderr = io::stderr().lock();
-            let _ = serde_json::to_writer(&mut stderr, &error);
+            let _ = match failure {
+                Failure::Diagnostic(error) => serde_json::to_writer(&mut stderr, &error),
+                Failure::Fault(fault) => serde_json::to_writer(&mut stderr, &fault),
+            };
             let _ = writeln!(stderr);
             std::process::ExitCode::FAILURE
         }

@@ -1,0 +1,7 @@
+module metrology;
+
+type Adc12 = u16 where 0 <= value <= 4095;
+
+fn adc_to_mv(sample: Adc12) -> u32 {
+    return (widen<u32>(sample) * 3300u32) / 4095u32;
+}
