@@ -4,12 +4,15 @@
 //! and scalar typing. Evaluation is exploratory; verification is a later milestone.
 
 mod api;
+mod backend_c;
 mod bench;
 mod check;
 mod edit;
+mod effects;
 mod evaluator;
 mod model;
 mod query;
+mod sim;
 mod smt;
 mod snapshot;
 mod text;
@@ -17,6 +20,7 @@ mod tx;
 mod verify;
 
 pub use api::{handle_api_json, parse_operations_json, schema_json, ApiRequest, ApiResponse};
+pub use backend_c::{emit_c, emit_c_harness};
 pub use bench::{
     format_markdown_report, read_jsonl, run_pilot_benchmark, summarize_attempts, write_jsonl,
     write_w7_scale_fixture, Arm, ArmStats, AttemptRecord, BenchmarkSummary, DistributionStats,
@@ -25,6 +29,10 @@ pub use bench::{
 pub use edit::{
     analyze_impact, apply_edits, ChangeKind, EditOp, EntityChange, ImpactReport, ImpactedEntity,
 };
+pub use effects::{
+    check_effects, default_unverified_target_constraints, EffectKind, EffectReport,
+    FunctionEffects, OwnershipMode, TargetConstraint,
+};
 pub use evaluator::{execute, Execution, Fault, Value, MAX_ACTIVE_CALLS, MAX_STEPS};
 pub use model::*;
 pub use query::{
@@ -32,6 +40,7 @@ pub use query::{
     ContextRequest, ContractSummary, Direction, EntityRecord, ListSymbolsFilter, Omission,
     SymbolKind, SymbolSummary,
 };
+pub use sim::{run_metrology_pilot, OverflowPolicy, PilotReport, PilotSampleOutcome, RingBuffer};
 pub use smt::emit_smt2;
 pub use snapshot::{Snapshot, MAX_EXPRESSION_DEPTH, MAX_JSON_BYTES};
 pub use text::{export_source, import_source, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES};

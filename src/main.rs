@@ -10,10 +10,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use verent::{
-    apply_edits, execute, export_source, format_markdown_report, handle_api_json, import_source,
-    parse_operations_json, read_jsonl, run_pilot_benchmark, schema_json, summarize_attempts,
-    write_jsonl, write_w7_scale_fixture, Diagnostic, Fault, Snapshot, MAX_JSON_BYTES,
-    MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES,
+    apply_edits, emit_c, emit_c_harness, execute, export_source, format_markdown_report,
+    handle_api_json, import_source, parse_operations_json, read_jsonl, run_metrology_pilot,
+    run_pilot_benchmark, schema_json, summarize_attempts, write_jsonl, write_w7_scale_fixture,
+    Diagnostic, Fault, Snapshot, MAX_JSON_BYTES, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES,
 };
 
 /// A command failure: setup diagnostics or evaluator faults, both reported
@@ -36,6 +36,7 @@ fn help() {
     println!("Usage:");
     println!("  verent demo add        Demonstrate the scalar semantic kernel");
     println!("  verent demo adc-slice  Demonstrate the M0-M6 ADC vertical slice");
+    println!("  verent demo m9-pilot   Demonstrate the M9 metrology & W10 ring-buffer pilot");
     println!("  verent import SOURCE.vrn [MANIFEST.json]");
     println!("  verent export SNAPSHOT.json SOURCE.vrn MANIFEST.json");
     println!("  verent inspect SNAPSHOT.json");
@@ -55,6 +56,7 @@ fn help() {
     println!("  verent bench run [--pairs N] [--out-jsonl PATH] [--out-report PATH]");
     println!("  verent bench summarize RUNS.jsonl [--out-report PATH]");
     println!("  verent bench scale-fixture OUT_DIR");
+    println!("  verent emit-c SNAPSHOT.json [--harness MODULE.FUNCTION]");
     println!("  verent --version");
     println!("  verent --help");
 }
@@ -370,6 +372,63 @@ fn bench_summarize_cmd(args: &[OsString]) -> Result<(), Diagnostic> {
     write_json_line(&summary)
 }
 
+fn emit_c_cmd(snapshot_path: &Path, args: &[OsString]) -> Result<(), Diagnostic> {
+    let snapshot = read_snapshot(snapshot_path)?;
+    let source = match args {
+        [] => emit_c(&snapshot)?,
+        [flag, target] if flag == "--harness" => {
+            let target_str = target
+                .to_str()
+                .ok_or_else(|| diagnostic("decode", "/emit_c", "target is not UTF-8"))?;
+            emit_c_harness(&snapshot, target_str)?
+        }
+        _ => {
+            return Err(diagnostic(
+                "usage",
+                "/emit_c",
+                "expected SNAPSHOT.json [--harness MODULE.FUNCTION]",
+            ));
+        }
+    };
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(source.as_bytes())
+        .and_then(|()| stdout.flush())
+        .map_err(|err| diagnostic("io", "/stdout", err.to_string()))
+}
+
+fn demo_m9_pilot() -> Result<(), Diagnostic> {
+    let src = include_str!("../examples/adc_verified.vrn");
+    let manifest = include_bytes!("../examples/adc_verified.manifest.json");
+    let snap = import_source(src, Some(manifest))?;
+    let samples = [0, 1024, 2048, 4096, 4095, 512];
+    let report = run_metrology_pilot(&snap, &samples, 3)?;
+    println!("Verent M9 simulated metrology & W10 ring-buffer pilot");
+    println!("Snapshot hash: {}", report.snapshot_hash);
+    println!("Samples: {:?}", samples);
+    println!("Outputs (queue): {:?}", report.queue_contents);
+    println!(
+        "Ring buffer (cap=3, drop_oldest): {:?}",
+        report.ring_contents
+    );
+    println!(
+        "Dropped: {}, Faults: {}",
+        report.dropped_count, report.fault_count
+    );
+    for outcome in &report.outcomes {
+        if let Some(code) = &outcome.fault_code {
+            println!("Fault: sample {} -> {}", outcome.sample, code);
+        }
+    }
+    for c in &report.unverified_target_constraints {
+        println!(
+            "Unverified target constraint [{}]: {} ({})",
+            c.status, c.name, c.detail
+        );
+    }
+    Ok(())
+}
+
 fn run(args: &[OsString]) -> Result<bool, Failure> {
     match args {
         [] => help(),
@@ -380,6 +439,12 @@ fn run(args: &[OsString]) -> Result<bool, Failure> {
         }
         [command, example] if command == "demo" && example == "adc-slice" => {
             adc_slice_demo::run().map_err(|err| diagnostic("demo", "/", err.to_string()))?;
+        }
+        [command, example] if command == "demo" && example == "m9-pilot" => {
+            demo_m9_pilot()?;
+        }
+        [command, snapshot, rest @ ..] if command == "emit-c" => {
+            emit_c_cmd(Path::new(snapshot), rest)?;
         }
         [command, source] if command == "import" => import(Path::new(source), None)?,
         [command, source, manifest] if command == "import" => {

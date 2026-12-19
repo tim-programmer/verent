@@ -151,7 +151,15 @@ The interpreter charges before each function, statement and expression. In the A
 
 Additive schema 4 (D033, [SPECIFICATION §16](SPECIFICATION.md#16-practical-language-subset-l1-m8)) extends `TypeDef` with optional `l1: Option<L1Type>` (`record`, `array` up to `MAX_ARRAY_LEN = 256`, unified `enum` for `Option`/`Result`/state enums), `Expr` with `ArrayLit`/`Index`/`RecordLit`/`Field`/`Variant`/exhaustive `Match`, and `Stmt` with pure bounded `ForRange` (`MAX_LOOP_ITERS = 1_024`, optional `invariant` checked on entry and each step). Schemas 1–3 bytes and hashes remain unchanged. `Value` drops `Copy` (retains `Clone`) and adds `Array`, `Record` and `Variant`. The evaluator reports explicit `out_of_bounds`, `invariant` and `loop_limit` faults. `verify_function` returns honest `Status::Unknown` and `emit_smt2` returns `unsupported` for schema-4 L1 functions (and callers transitively calling them) until formal L1 proof rules exist.
 
-## 11. Trust and future extension
+## 11. Effects, C11 backend, and simulator
+
+Three orthogonal M9 modules (D034, [SPECIFICATION §17](SPECIFICATION.md#17-systems-and-embedded-pilot-m9)) layer on top of immutable schemas 1–4 without altering program records, canonical bytes or hashes:
+
+- [src/effects.rs](../src/effects.rs) validates sidecar `FunctionEffects` declarations (`EffectKind`, `OwnershipMode::{Owned, BorrowShared, BorrowMut}`, `forbids`) over the acyclic call graph. `check_effects` propagates transitive effects bottom-up, rejects `undeclared_effect`, direct or transitive `forbidden_effect`, and call-site `borrow_alias`, and always returns `default_unverified_target_constraints()` (`wcet`, `stack_budget`, `mmio_memory_ordering`, `dma_aliasing`, `interrupt_latency`) marked `UNKNOWN`.
+- [src/backend_c.rs](../src/backend_c.rs) (`emit_c`, `emit_c_harness`) emits portable C11 (`-std=c11 -Wall -Wextra -Werror`) covering schemas 1–4 scalar and L1 constructs, using `__extension__ __int128` / `unsigned __int128` for overflow-safe checked math and matching `verent::execute` fault codes (`overflow`, `division_by_zero`, `conversion`, `refinement`, `out_of_bounds`, `invariant`, `loop_limit`). Every emitted file carries a header comment listing unverified target constraints.
+- [src/sim.rs](../src/sim.rs) provides a deterministic host simulator (`RingBuffer<T>` with `OverflowPolicy::{DropOldest, RejectWhenFull}`, `run_metrology_pilot`) gated by `check_effects`, feeding 12-bit samples and an out-of-range `4096` fault through `metrology.adc_to_mv` into a fixed-capacity W10 ring buffer and output queue. [src/main.rs](../src/main.rs) exposes `verent emit-c` and `verent demo m9-pilot`.
+
+## 12. Trust and future extension
 
 The validation boundary trusts Rust, the locked serialization and digest libraries, local validation logic and available host resources. Wire input is untrusted. Computed indexes and fingerprints never come from a document. The library gives no tamper authentication, persistent ID registry, concurrency control, remote isolation or storage durability. All author-supplied IDs require checking in each candidate. Programs can only select the interpreter’s scalar operations. They cannot issue host commands or access files, devices or network resources. The CLI reads the requested files before evaluation.
 

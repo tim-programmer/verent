@@ -40,7 +40,7 @@ The historical [§10 plan](AI_NATIVE_LANGUAGE_SPEC_v0.1.md#10-milestone-plan) de
 
 ## M9 · Systems and embedded pilot
 
-**Conditional on M7 evidence and applicable M8 features.** Evaluate effects, state, ownership design, simulator adapters and one selected backend with differential tests. Require one simulated metrology or packet-processing workflow, agreement between interpreter and backend on qualification tests and explicit unverified target constraints.
+**Accepted 2026-12-20.** Depends on M8. Evaluate effects, state, ownership design, simulator adapters and one selected backend with differential tests. Require one simulated metrology or packet-processing workflow, agreement between interpreter and backend on qualification tests and explicit unverified target constraints. [M9 evidence](STATUS.md#12-m9-evidence) records `src/effects.rs` (transitive effect propagation, forbidden effects, borrow aliasing, explicit `UNKNOWN` target constraints), `src/backend_c.rs` (checked C11 matching `verent::execute` differentially across W1–W6 and arithmetic/loop faults under `cc -std=c11 -Wall -Wextra -Werror`), `src/sim.rs` (`verent demo m9-pilot` with W10 ring buffer and `4096 -> refinement`), and all 237 tests passing in both debug and release.
 
 ## M10 · Advanced AI-native tooling
 

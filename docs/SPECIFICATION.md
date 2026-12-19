@@ -604,3 +604,50 @@ fn sum_window(win: Window) -> u32 {
 
 - **M8a (Core L1):** schema 4 kernel, checker, canonical bytes/hashes, depth limits, bounded evaluator with `out_of_bounds`/`invariant`/`loop_limit` faults, `.vrn` round trips (preserving M1–M7.1 schemas 1–3 and all 210 existing tests), honest `Status::Unknown` in verifier for L1, and independent `tests/m8_l1.rs`.
 - **M8b (Workloads):** W3 (`examples/w3_packet.vrn`), W4 (`examples/w4_window.vrn`), W5 (`examples/w5_energy.vrn`), W6 (`examples/w6_fw_update.vrn`), W8 (public precondition change + caller repair governance workflow) and W9 (two-session persistent counterexample repair), with benchmark JSON files and independent `tests/m8_workloads.rs`. All debug & release tests, fmt, clippy and `demo add` hashes pass. Stop after M8; M9 requires explicit authorization.
+
+## 17. Systems and embedded pilot (M9)
+
+### 17.1 Scope and compatibility
+
+M9 adds an orthogonal effects/ownership checker (`src/effects.rs`), a checked C11 backend (`src/backend_c.rs`), a simulated metrology/ring-buffer hardware adapter (`src/sim.rs`, W10), and CLI commands (`verent emit-c`, `verent demo m9-pilot`). Program schemas 1–4, canonical bytes, hashes and all 225 M1–M8 tests remain unchanged. No live embedded hardware, RTOS, DMA, or unsafe host execution is performed.
+
+### 17.2 Effects, ownership and unverified target constraints
+
+- `EffectKind`: `read_register(name)`, `write_register(name)`, `read_queue(name)`, `write_queue(name)`, `allocate`, `block`, `sleep`.
+- `OwnershipMode`: `owned`, `borrow_shared`, `borrow_mut`.
+- `FunctionEffects`: `{ function, effects, forbids, params_ownership }`.
+- `check_effects(snapshot, profiles) -> Result<EffectReport, Diagnostic>`:
+  - Computes transitive effects bottom-up over the acyclic call graph.
+  - Rejects undeclared transitive effects (`undeclared_effect`), direct or transitive forbidden effects (`forbidden_effect`), and aliasing two arguments to the same `borrow_mut` parameter or mixing `borrow_mut` + `borrow_shared` of the same local binding at a call site (`borrow_alias`).
+  - Always emits explicit `unverified_target_constraints` (`wcet`, `stack_budget`, `mmio_memory_ordering`, `dma_aliasing`, `interrupt_latency`) marked `UNKNOWN` / unverified.
+
+### 17.3 Checked C11 backend (`src/backend_c.rs`)
+
+- Public API: `emit_c(snapshot: &Snapshot) -> Result<String, Diagnostic>` and `emit_c_harness(snapshot: &Snapshot, function: &str) -> Result<String, Diagnostic>` (generates a standalone C11 program with a `main` driver taking scalar CLI args and printing JSON matching `verent run` output/fault codes).
+- Supports schemas 1–4 scalar and L1 constructs (`u8..u64`, `i8..i64`, `bool`, `unit`, checked `add`/`sub`/`mul`/`div`, explicit `widen`/`convert`, refinement bounds checks, `if`, short-circuit `&&`/`||`, acyclic calls, `record`, `array`, `enum`, exhaustive `match`, `for_range` with `invariant` and `loop_limit`).
+- Must avoid C undefined behavior (no signed integer overflow, no shift/div UB, no uninitialized reads) and compile cleanly under `cc -std=c11 -Wall -Wextra -Werror`.
+- Emits an explicit header comment listing unverified target constraints (target ABI, endianness, MMIO volatility, WCET, stack depth).
+- Fault code parity with `verent::execute`: `overflow`, `division_by_zero`, `conversion`, `refinement`, `out_of_bounds`, `invariant`, `loop_limit`.
+
+### 17.4 Simulated metrology & W10 ring-buffer pilot (`src/sim.rs`)
+
+- `RingBuffer<T>` (deterministic fixed-capacity FIFO supporting overwrite/drop-oldest or reject-when-full policy, W10).
+- `SimHardware` / `run_metrology_pilot(snapshot: &Snapshot, samples: &[i128], ring_capacity: usize) -> Result<PilotReport, Diagnostic>`:
+  - Validates the pipeline's `FunctionEffects` (forbids `allocate`, `block`, `sleep`).
+  - Feeds deterministic 12-bit samples (plus out-of-range fault injection such as `4096`) through `metrology.adc_to_mv`, pushes valid millivolt outputs into the fixed-capacity ring buffer and output queue, records explicit `refinement` faults without corrupting buffer state, and emits explicit `unverified_target_constraints`.
+
+### 17.5 CLI and M9 acceptance gates
+
+```sh
+verent emit-c SNAPSHOT.json [--harness MODULE.FUNCTION]
+verent demo m9-pilot
+```
+1. Preserve all M1–M8 tests, hashes and CLI behaviours unchanged.
+2. `check_effects` propagates transitive effects, rejects undeclared effects, forbidden effects (direct and transitive, e.g., interrupt forbidding `allocate`/`block`/`sleep`), and mutable borrow aliasing; always emits explicit `unverified_target_constraints`.
+3. C11 backend compiles cleanly with `cc -std=c11 -Wall -Wextra -Werror` and matches `verent::execute` differentially across:
+   - W1 ADC: all 4,096 inputs (`0..=4095`) plus `4096` `refinement` fault.
+   - W2 counter: all 256×2 inputs (`next_saturating`, `next_wrapping`) plus unchecked `u8` add overflow at `255`.
+   - W3 packet header validation (`validate_and_unwrap`), W4 sample window (`window_sum`, `window_avg`, `window_get` `out_of_bounds`), W5 energy accumulator (`accumulate_saturating`, `is_overflow`), W6 firmware state machine (all 25 `(state, event)` pairs).
+   - Signed/unsigned arithmetic faults (`overflow`, `division_by_zero`, `i8` `MIN / -1`, `convert` range fault).
+4. Simulated metrology + W10 ring-buffer pilot (`verent demo m9-pilot`) passes with deterministic outputs, explicit fault handling for `4096`, wrap-around verification, and explicit `unverified_target_constraints`.
+5. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. Stop after M9; M10 requires explicit authorization.

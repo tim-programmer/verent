@@ -6,7 +6,7 @@ Verent 0.1.0 · repository and CLI `verent` · source extension `.vrn`
 
 Verent is a programming system for AI authors and human reviewers. Its Rust kernel works directly with a structured program. References use stable logical IDs so a caller can survive a callee rename without a source rewrite.
 
-**M0 through M8 are accepted (including M7.1 API redesign and schema-4 L1).** Verent includes the scalar and L1 semantic kernel (schemas 1–4: `record`, `array`, unified `enum`, exhaustive `match`, pure bounded `for_range` with invariants), reversible `.vrn` + manifest projection, bounded checked interpreter, `requires`/`ensures` verifier (`verent-exact:1` + pluggable `QF_BV` SMT-LIB 2 adapter, honest `UNKNOWN` for L1), compact semantic agent interface (`verent schema`, `api_version: 1`, `replace_body_vrn`/`replace_contracts_vrn`), in-memory transactional repository with governance and owner approvals, the §10.1 ADC vertical slice, the M7 paired benchmark harness + live trial reports, and workloads W1–W9. See [current results and limitations](docs/STATUS.md).
+**M0 through M9 are accepted (including M7.1 API redesign, schema-4 L1, effects/ownership checker, checked C11 backend, and simulated metrology pilot).** Verent includes the scalar and L1 semantic kernel (schemas 1–4: `record`, `array`, unified `enum`, exhaustive `match`, pure bounded `for_range` with invariants), reversible `.vrn` + manifest projection, bounded checked interpreter, `requires`/`ensures` verifier (`verent-exact:1` + pluggable `QF_BV` SMT-LIB 2 adapter, honest `UNKNOWN` for L1), compact semantic agent interface (`verent schema`, `api_version: 1`, `replace_body_vrn`/`replace_contracts_vrn`), in-memory transactional repository with governance and owner approvals, the §10.1 ADC vertical slice, the M7 paired benchmark harness + live trial reports, workloads W1–W10, sidecar effect/ownership checking, a checked C11 backend (`verent emit-c`), and a simulated metrology pilot (`verent demo m9-pilot`). See [current results and limitations](docs/STATUS.md).
 
 ## 1. Build and test
 
@@ -144,7 +144,27 @@ l1_dir=$(mktemp -d)
 
 See [SPECIFICATION §16](docs/SPECIFICATION.md#16-practical-language-subset-l1-m8) for schema-4 L1 syntax, bounds and honest `UNKNOWN` verification status.
 
-## 10. Project memory
+## 10. Systems and embedded pilot (M9)
+
+Run the simulated metrology + W10 ring-buffer pilot (effect-checked, fault-injecting `4096`, listing explicit `UNKNOWN` target constraints):
+
+```sh
+cargo run --offline --locked -- demo m9-pilot
+```
+
+Emit checked C11 (`-std=c11 -Wall -Wextra -Werror`) with an optional scalar JSON CLI harness:
+
+```sh
+m9_dir=$(mktemp -d)
+./target/debug/verent import examples/adc_verified.vrn examples/adc_verified.manifest.json > "$m9_dir/adc.json"
+./target/debug/verent emit-c "$m9_dir/adc.json" --harness metrology.adc_to_mv > "$m9_dir/adc.c"
+cc -std=c11 -Wall -Wextra -Werror -O1 "$m9_dir/adc.c" -o "$m9_dir/adc_bin"
+"$m9_dir/adc_bin" 4095
+```
+
+See [SPECIFICATION §17](docs/SPECIFICATION.md#17-systems-and-embedded-pilot-m9) and [D034](docs/DECISIONS.md#d034--m9-effectsownership-model-c11-backend-and-simulated-metrology-pilot).
+
+## 11. Project memory
 
 - [Specification and wire format](docs/SPECIFICATION.md)
 - [Architecture and trust boundary](docs/ARCHITECTURE.md)
