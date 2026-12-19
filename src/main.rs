@@ -10,10 +10,13 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use verent::{
-    apply_edits, emit_c, emit_c_harness, execute, export_source, format_markdown_report,
-    handle_api_json, import_source, parse_operations_json, read_jsonl, run_metrology_pilot,
-    run_pilot_benchmark, schema_json, summarize_attempts, write_jsonl, write_w7_scale_fixture,
-    Diagnostic, Fault, Snapshot, MAX_JSON_BYTES, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES,
+    apply_edits, check_compatibility, emit_c, emit_c_harness, emit_certificates, execute,
+    export_source, format_markdown_report, governed_requirement_change, handle_api_json,
+    import_source, parse_operations_json, rank_candidates, read_jsonl, run_metrology_pilot,
+    run_pilot_benchmark, schema_json, summarize_attempts, verify_certificate, write_jsonl,
+    write_w7_scale_fixture, Approval, CandidateSpec, Decision, Diagnostic, EditOp, Fault, Policy,
+    Primitive, ProofCertificate, Repository, Requirement, RequirementGraph, RequirementStatus,
+    Snapshot, Value, VerifyOptions, MAX_JSON_BYTES, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES,
 };
 
 /// A command failure: setup diagnostics or evaluator faults, both reported
@@ -37,6 +40,9 @@ fn help() {
     println!("  verent demo add        Demonstrate the scalar semantic kernel");
     println!("  verent demo adc-slice  Demonstrate the M0-M6 ADC vertical slice");
     println!("  verent demo m9-pilot   Demonstrate the M9 metrology & W10 ring-buffer pilot");
+    println!(
+        "  verent demo m10-pilot  Demonstrate M10 governed requirements & verified optimisation"
+    );
     println!("  verent import SOURCE.vrn [MANIFEST.json]");
     println!("  verent export SNAPSHOT.json SOURCE.vrn MANIFEST.json");
     println!("  verent inspect SNAPSHOT.json");
@@ -57,6 +63,9 @@ fn help() {
     println!("  verent bench summarize RUNS.jsonl [--out-report PATH]");
     println!("  verent bench scale-fixture OUT_DIR");
     println!("  verent emit-c SNAPSHOT.json [--harness MODULE.FUNCTION]");
+    println!("  verent compat BASE.json CANDIDATE.json");
+    println!("  verent certify SNAPSHOT.json MODULE.FUNCTION");
+    println!("  verent verify-cert SNAPSHOT.json CERT.json");
     println!("  verent --version");
     println!("  verent --help");
 }
@@ -429,6 +438,251 @@ fn demo_m9_pilot() -> Result<(), Diagnostic> {
     Ok(())
 }
 
+fn parse_module_function<'a>(
+    target: &'a str,
+    path: &str,
+) -> Result<(&'a str, &'a str), Diagnostic> {
+    target
+        .split_once('.')
+        .filter(|(m, f)| !m.is_empty() && !f.is_empty() && !f.contains('.'))
+        .ok_or_else(|| {
+            diagnostic(
+                "usage",
+                path,
+                "expected a qualified name of the form MODULE.FUNCTION",
+            )
+        })
+}
+
+fn compat_cmd(base_path: &Path, candidate_path: &Path) -> Result<(), Diagnostic> {
+    let base = read_snapshot(base_path)?;
+    let candidate = read_snapshot(candidate_path)?;
+    let report = check_compatibility(&base, &candidate);
+    write_json_line(&report)
+}
+
+fn certify_cmd(snapshot_path: &Path, target: &str) -> Result<(), Diagnostic> {
+    let snapshot = read_snapshot(snapshot_path)?;
+    let (module, function) = parse_module_function(target, "/certify/function")?;
+    let func = run_args::resolve(&snapshot, module, function)?;
+    let certs = emit_certificates(&snapshot, &func.id, &VerifyOptions::default())?;
+    write_json_line(&certs)
+}
+
+fn verify_cert_cmd(snapshot_path: &Path, cert_path: &Path) -> Result<bool, Diagnostic> {
+    let snapshot = read_snapshot(snapshot_path)?;
+    let bytes = read(cert_path, MAX_JSON_BYTES)?;
+    let cert: ProofCertificate = serde_json::from_slice(&bytes)
+        .map_err(|err| diagnostic("decode", cert_path, err.to_string()))?;
+    let result = verify_certificate(&snapshot, &cert)?;
+    let valid = result.valid;
+    write_json_line(&result)?;
+    Ok(valid)
+}
+
+fn demo_m10_pilot() -> Result<(), Diagnostic> {
+    let req_src = "module telemetry;
+type Reading = u16 where 0 <= value <= 4095;
+fn scale_reading(raw: Reading) -> u32
+    requires raw <= 1000u16
+    ensures result <= 3300u32
+{
+    return (widen<u32>(raw) * 3300u32) / 4095u32;
+}
+fn read_mv(sample: Reading) -> u32
+    requires sample <= 1000u16
+    ensures result <= 3300u32
+{
+    return scale_reading(sample);
+}";
+    let base_snap = import_source(req_src, None)?;
+    let scale_id = base_snap
+        .resolve("telemetry", "scale_reading")
+        .expect("scale_reading")
+        .to_owned();
+    let caller_id = base_snap
+        .resolve("telemetry", "read_mv")
+        .expect("read_mv")
+        .to_owned();
+    let scale_rev = base_snap.revision(&scale_id).expect("rev").to_owned();
+
+    let mut graph = RequirementGraph {
+        schema: 1,
+        requirements: vec![Requirement {
+            id: "REQ-ADC-RANGE".into(),
+            title: "Telemetry scaling input range".into(),
+            statement: "telemetry.scale_reading accepts 0..=1000".into(),
+            owner: "lead_eng".into(),
+            targets: vec![scale_id.clone()],
+            status: RequirementStatus::Active,
+        }],
+        decisions: vec![Decision {
+            id: "DEC-001".into(),
+            title: "Initial telemetry ceiling".into(),
+            rationale: "Calibrated low-range mode".into(),
+            requirements: vec!["REQ-ADC-RANGE".into()],
+            supersedes: vec![],
+            approver: Some("lead_eng".into()),
+        }],
+    };
+
+    let mut repo = Repository::new(base_snap, Policy::default());
+    let ops = vec![EditOp::ReplaceContractsVrn {
+        entity: scale_id.clone(),
+        expected_entity_revision: scale_rev,
+        requires_vrn: vec!["raw <= 2000u16".into()],
+        ensures_vrn: vec!["result <= 3300u32".into()],
+    }];
+
+    // 1. Unapproved / self-approved change fails atomically without mutating repo or graph.
+    let unapproved_err = governed_requirement_change(
+        &mut repo,
+        &mut graph,
+        "REQ-ADC-RANGE",
+        "telemetry.scale_reading accepts 0..=2000",
+        Decision {
+            id: "DEC-002".into(),
+            title: "Expand telemetry ceiling".into(),
+            rationale: "High-range mode".into(),
+            requirements: vec!["REQ-ADC-RANGE".into()],
+            supersedes: vec!["DEC-001".into()],
+            approver: None,
+        },
+        ops.clone(),
+        None,
+        "dev_agent",
+    )
+    .expect_err("unapproved change must reject");
+
+    // 2. Approved governed requirement change commits atomically and propagates impact.
+    let preview = apply_edits(repo.current(), &ops)?;
+    let approval = Approval {
+        id: "APP-002".into(),
+        approver: "lead_eng".into(),
+        base_snapshot_hash: repo.current_hash().to_owned(),
+        candidate_snapshot_hash: preview.hash().to_owned(),
+        approved_entities: vec![scale_id.clone()],
+        rationale: "Verified compatibility with caller telemetry.read_mv".into(),
+    };
+    let req_report = governed_requirement_change(
+        &mut repo,
+        &mut graph,
+        "REQ-ADC-RANGE",
+        "telemetry.scale_reading accepts 0..=2000",
+        Decision {
+            id: "DEC-002".into(),
+            title: "Expand telemetry ceiling".into(),
+            rationale: "High-range mode".into(),
+            requirements: vec!["REQ-ADC-RANGE".into()],
+            supersedes: vec!["DEC-001".into()],
+            approver: Some("lead_eng".into()),
+        },
+        ops,
+        Some(approval),
+        "dev_agent",
+    )?;
+
+    // 3. Verified optimisation with differential C11 checking and certificate validation.
+    let opt_src = "module math;
+type Small = u16 where 0 <= value <= 100;
+fn compute(x: Small) -> u32
+    ensures result == widen<u32>(x) * 2u32
+{
+    let a: u32 = widen<u32>(x);
+    let b: u32 = widen<u32>(x);
+    return a + b;
+}";
+    let opt_base = import_source(opt_src, None)?;
+    let compute_id = opt_base
+        .resolve("math", "compute")
+        .expect("compute")
+        .to_owned();
+    let compute_rev = opt_base.revision(&compute_id).expect("rev").to_owned();
+
+    let candidates = vec![
+        CandidateSpec {
+            id: "cand_faulty".into(),
+            label: "constant zero".into(),
+            ops: vec![EditOp::ReplaceBodyVrn {
+                entity: compute_id.clone(),
+                expected_entity_revision: compute_rev.clone(),
+                body_vrn: "return 0u32;".into(),
+            }],
+        },
+        CandidateSpec {
+            id: "cand_breaking".into(),
+            label: "contract-weakening edit".into(),
+            ops: vec![EditOp::ReplaceContractsVrn {
+                entity: compute_id.clone(),
+                expected_entity_revision: compute_rev.clone(),
+                requires_vrn: vec![],
+                ensures_vrn: vec!["result <= 200u32".into()],
+            }],
+        },
+        CandidateSpec {
+            id: "cand_baseline".into(),
+            label: "baseline".into(),
+            ops: vec![],
+        },
+        CandidateSpec {
+            id: "cand_optimized".into(),
+            label: "single multiply".into(),
+            ops: vec![EditOp::ReplaceBodyVrn {
+                entity: compute_id.clone(),
+                expected_entity_revision: compute_rev,
+                body_vrn: "return widen<u32>(x) * 2u32;".into(),
+            }],
+        },
+    ];
+    let bench_inputs: Vec<Vec<Value>> = [0, 10, 25, 50, 100]
+        .into_iter()
+        .map(|v| {
+            vec![Value::Int {
+                ty: Primitive::U16,
+                value: v,
+            }]
+        })
+        .collect();
+    let synth = rank_candidates(
+        &opt_base,
+        &compute_id,
+        &candidates,
+        &bench_inputs,
+        &VerifyOptions::default(),
+        true,
+    )?;
+    let winner = synth
+        .ranked
+        .first()
+        .filter(|c| c.accepted)
+        .expect("accepted optimization winner");
+
+    println!("Verent M10 governed requirements & verified optimisation pilot");
+    println!(
+        "Governed req change: unapproved rejected ({}), approved committed {} -> {}",
+        unapproved_err.code, req_report.base_hash, req_report.candidate_hash
+    );
+    println!(
+        "Requirement {} graph_hash={}, direct_targets={:?}, transitive_dependents={:?} (caller={})",
+        req_report.requirement_id,
+        req_report.graph_hash,
+        req_report.impact.direct_targets,
+        req_report.impact.transitive_dependents,
+        caller_id
+    );
+    println!(
+        "Synthesis winner: {} | baseline_steps={} -> winner_steps={} (reduction={:.2}%), certs={}/{}, c11_differential_ok={:?}",
+        winner.id,
+        synth.baseline_total_steps,
+        winner.metrics.total_steps,
+        winner.metrics.step_reduction_pct,
+        winner.metrics.certified_obligations,
+        winner.metrics.total_obligations,
+        winner.metrics.c11_differential_ok
+    );
+    Ok(())
+}
+
 fn run(args: &[OsString]) -> Result<bool, Failure> {
     match args {
         [] => help(),
@@ -443,8 +697,23 @@ fn run(args: &[OsString]) -> Result<bool, Failure> {
         [command, example] if command == "demo" && example == "m9-pilot" => {
             demo_m9_pilot()?;
         }
+        [command, example] if command == "demo" && example == "m10-pilot" => {
+            demo_m10_pilot()?;
+        }
         [command, snapshot, rest @ ..] if command == "emit-c" => {
             emit_c_cmd(Path::new(snapshot), rest)?;
+        }
+        [command, base, candidate] if command == "compat" => {
+            compat_cmd(Path::new(base), Path::new(candidate))?;
+        }
+        [command, snapshot, target] if command == "certify" => {
+            let target_str = target
+                .to_str()
+                .ok_or_else(|| diagnostic("decode", "/certify", "target is not UTF-8"))?;
+            certify_cmd(Path::new(snapshot), target_str)?;
+        }
+        [command, snapshot, cert] if command == "verify-cert" => {
+            return Ok(verify_cert_cmd(Path::new(snapshot), Path::new(cert))?);
         }
         [command, source] if command == "import" => import(Path::new(source), None)?,
         [command, source, manifest] if command == "import" => {

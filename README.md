@@ -6,7 +6,7 @@ Verent 0.1.0 · repository and CLI `verent` · source extension `.vrn`
 
 Verent is a programming system for AI authors and human reviewers. Its Rust kernel works directly with a structured program. References use stable logical IDs so a caller can survive a callee rename without a source rewrite.
 
-**M0 through M9 are accepted (including M7.1 API redesign, schema-4 L1, effects/ownership checker, checked C11 backend, and simulated metrology pilot).** Verent includes the scalar and L1 semantic kernel (schemas 1–4: `record`, `array`, unified `enum`, exhaustive `match`, pure bounded `for_range` with invariants), reversible `.vrn` + manifest projection, bounded checked interpreter, `requires`/`ensures` verifier (`verent-exact:1` + pluggable `QF_BV` SMT-LIB 2 adapter, honest `UNKNOWN` for L1), compact semantic agent interface (`verent schema`, `api_version: 1`, `replace_body_vrn`/`replace_contracts_vrn`), in-memory transactional repository with governance and owner approvals, the §10.1 ADC vertical slice, the M7 paired benchmark harness + live trial reports, workloads W1–W10, sidecar effect/ownership checking, a checked C11 backend (`verent emit-c`), and a simulated metrology pilot (`verent demo m9-pilot`). See [current results and limitations](docs/STATUS.md).
+**M0 through M10 are accepted (complete M0–M10 roadmap).** Verent includes the scalar and L1 semantic kernel (schemas 1–4: `record`, `array`, unified `enum`, exhaustive `match`, pure bounded `for_range` with invariants), reversible `.vrn` + manifest projection, bounded checked interpreter, `requires`/`ensures` verifier (`verent-exact:1` + pluggable `QF_BV` SMT-LIB 2 adapter, honest `UNKNOWN` for L1), compact semantic agent interface (`verent schema`, `api_version: 1`, `replace_body_vrn`/`replace_contracts_vrn`), in-memory transactional repository with governance and owner approvals, the §10.1 ADC vertical slice, the M7 paired benchmark harness + live trial reports, workloads W1–W10, sidecar effect/ownership checking, a checked C11 backend (`verent emit-c`), simulated metrology pilot (`verent demo m9-pilot`), requirement/decision graph & semantic compatibility (`verent compat`), feasible proof certificates (`verent certify`, `verent verify-cert`), and verified synthesis candidate ranking (`verent demo m10-pilot`). See [current results and limitations](docs/STATUS.md).
 
 ## 1. Build and test
 
@@ -164,7 +164,26 @@ cc -std=c11 -Wall -Wextra -Werror -O1 "$m9_dir/adc.c" -o "$m9_dir/adc_bin"
 
 See [SPECIFICATION §17](docs/SPECIFICATION.md#17-systems-and-embedded-pilot-m9) and [D034](docs/DECISIONS.md#d034--m9-effectsownership-model-c11-backend-and-simulated-metrology-pilot).
 
-## 11. Project memory
+## 11. Advanced AI-native tooling (M10)
+
+Run the governed requirement-change and verified-optimisation pilot:
+
+```sh
+cargo run --offline --locked -- demo m10-pilot
+```
+
+Compare two snapshots for semantic compatibility or emit and independently check a proof certificate:
+
+```sh
+./target/debug/verent compat base.json candidate.json
+./target/debug/verent certify adc.json metrology.adc_to_mv > certs.json
+python3 -c "import json; print(json.dumps(json.load(open('certs.json'))[0], indent=2))" > cert0.json
+./target/debug/verent verify-cert adc.json cert0.json
+```
+
+See [SPECIFICATION §18](docs/SPECIFICATION.md#18-advanced-ai-native-tooling-m10) and [D035](docs/DECISIONS.md#d035--m10-requirement-graph-compatibility-checks-proof-certificates-and-candidate-ranking).
+
+## 12. Project memory
 
 - [Specification and wire format](docs/SPECIFICATION.md)
 - [Architecture and trust boundary](docs/ARCHITECTURE.md)

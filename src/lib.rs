@@ -6,15 +6,18 @@
 mod api;
 mod backend_c;
 mod bench;
+mod cert;
 mod check;
 mod edit;
 mod effects;
 mod evaluator;
 mod model;
 mod query;
+mod req_graph;
 mod sim;
 mod smt;
 mod snapshot;
+mod synth;
 mod text;
 mod tx;
 mod verify;
@@ -25,6 +28,9 @@ pub use bench::{
     format_markdown_report, read_jsonl, run_pilot_benchmark, summarize_attempts, write_jsonl,
     write_w7_scale_fixture, Arm, ArmStats, AttemptRecord, BenchmarkSummary, DistributionStats,
     FailureMode,
+};
+pub use cert::{
+    emit_certificates, verify_certificate, CertCheckResult, CertKind, ProofCertificate,
 };
 pub use edit::{
     analyze_impact, apply_edits, ChangeKind, EditOp, EntityChange, ImpactReport, ImpactedEntity,
@@ -40,9 +46,17 @@ pub use query::{
     ContextRequest, ContractSummary, Direction, EntityRecord, ListSymbolsFilter, Omission,
     SymbolKind, SymbolSummary,
 };
+pub use req_graph::{
+    check_compatibility, governed_requirement_change, impact_of_requirement, validate_req_graph,
+    CompatReport, CompatStatus, Decision, EntityCompat, GovernedReqChangeReport, Requirement,
+    RequirementGraph, RequirementImpact, RequirementStatus,
+};
 pub use sim::{run_metrology_pilot, OverflowPolicy, PilotReport, PilotSampleOutcome, RingBuffer};
 pub use smt::emit_smt2;
 pub use snapshot::{Snapshot, MAX_EXPRESSION_DEPTH, MAX_JSON_BYTES};
+pub use synth::{
+    rank_candidates, CandidateMetrics, CandidateSpec, RankedCandidate, SynthesisReport,
+};
 pub use text::{export_source, import_source, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES};
 pub use tx::{
     Approval, CounterexampleReplay, Policy, PolicyMode, RegressionTest, Repository, SemanticDiff,

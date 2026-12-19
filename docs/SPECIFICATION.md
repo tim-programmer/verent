@@ -651,3 +651,74 @@ verent demo m9-pilot
    - Signed/unsigned arithmetic faults (`overflow`, `division_by_zero`, `i8` `MIN / -1`, `convert` range fault).
 4. Simulated metrology + W10 ring-buffer pilot (`verent demo m9-pilot`) passes with deterministic outputs, explicit fault handling for `4096`, wrap-around verification, and explicit `unverified_target_constraints`.
 5. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. Stop after M9; M10 requires explicit authorization.
+
+## 18. Advanced AI-native tooling (M10)
+
+### 18.1 Scope and compatibility
+
+M10 adds three orthogonal modules — requirement/decision graph & semantic compatibility checking (`src/req_graph.rs`), feasible proof certificates (`src/cert.rs`), and synthesis candidate ranking (`src/synth.rs`) — plus CLI commands (`verent compat`, `verent certify`, `verent verify-cert`, `verent demo m10-pilot`). Program schemas 1–4, canonical bytes, hashes and all 237 M1–M9 tests remain unchanged.
+
+### 18.2 Requirement/decision graph and semantic compatibility (`src/req_graph.rs`)
+
+- Types (all deriving `Debug, Clone, PartialEq, Eq, Serialize, Deserialize`):
+  - `RequirementStatus`: `Active | Deprecated | Superseded` (snake_case serde).
+  - `Requirement`: `{ id: String, title: String, statement: String, owner: String, targets: Vec<String>, status: RequirementStatus }`.
+  - `Decision`: `{ id: String, title: String, rationale: String, requirements: Vec<String>, supersedes: Vec<String>, approver: Option<String> }`.
+  - `RequirementGraph`: `{ schema: u32, requirements: Vec<Requirement>, decisions: Vec<Decision> }` (`schema == 1`) with `hash(&self) -> String` (SHA-256 hex over `"verent:req_graph:1\0"` followed by canonical sorted JSON).
+  - `RequirementImpact`: `{ requirement_id: String, direct_targets: Vec<String>, transitive_dependents: Vec<String>, governing_decisions: Vec<String> }`.
+  - `GovernedReqChangeReport`: `{ requirement_id: String, decision_id: String, impact: RequirementImpact, base_hash: String, candidate_hash: String, graph_hash: String, validation_id: String }`.
+  - `CompatStatus`: `Compatible | Breaking | Unknown` (snake_case serde).
+  - `EntityCompat`: `{ entity_id: String, name: String, kind: String, status: CompatStatus, reasons: Vec<String> }`.
+  - `CompatReport`: `{ base_hash: String, candidate_hash: String, overall: CompatStatus, entities: Vec<EntityCompat> }`.
+- Functions:
+  - `validate_req_graph(graph: &RequirementGraph, snapshot: &Snapshot) -> Result<(), Diagnostic>`: rejects `schema != 1`, empty or duplicate requirement/decision IDs, empty `owner`, dangling `targets` (each must resolve to a function or type ID in `snapshot`), dangling `Decision.requirements`, dangling `Decision.supersedes`, and cycles in `supersedes`.
+  - `impact_of_requirement(graph: &RequirementGraph, snapshot: &Snapshot, req_id: &str) -> Result<RequirementImpact, Diagnostic>`: validates graph, locates `req_id`, collects sorted `direct_targets`, transitive reverse dependents across `snapshot`, and sorted `governing_decisions` referencing `req_id`.
+  - `governed_requirement_change(repo: &mut Repository, graph: &mut RequirementGraph, req_id: &str, new_statement: &str, decision: Decision, ops: Vec<EditOp>, approval: Option<Approval>, author: &str) -> Result<GovernedReqChangeReport, Diagnostic>`: requires `decision.requirements` to include `req_id`, requires `decision.approver` to be `Some(approver)` with `approver != author` (otherwise `approval_required` / `self_approval_forbidden`), validates and commits `ops` via strict `Transaction` on `repo` with `approval`, and updates `graph` (requirement `statement` + new `decision`) ONLY if commit succeeds (atomic rollback on any failure).
+  - `check_compatibility(base: &Snapshot, candidate: &Snapshot) -> CompatReport`:
+    - Removed function/type ID -> `Breaking` (`removed_entity`).
+    - Renamed public symbol (same ID, different name) -> `Breaking` (`renamed_public_symbol`, also noting `id_preserved`).
+    - Type `repr`/`l1` change or narrowed bounds -> `Breaking`; widened or unchanged bounds -> `Compatible`.
+    - Function signature change (params/return) -> `Breaking` (`signature_changed`).
+    - Contracts: identical -> `Compatible`; identical `requires` + strictly added `ensures` -> `Compatible` (`postcondition_strengthened`); identical `ensures` + strictly removed `requires` -> `Compatible` (`precondition_weakened`); removed `ensures` or added `requires` -> `Breaking`; other non-trivial contract edits -> `Unknown`.
+    - Overall: `Breaking` if any entity is `Breaking`, else `Unknown` if any entity is `Unknown`, else `Compatible`.
+
+### 18.3 Feasible proof certificates (`src/cert.rs`)
+
+- Types (all deriving `Debug, Clone, PartialEq, Eq, Serialize, Deserialize`):
+  - `CertKind`: `ExhaustiveFiniteDomain { domain_size: u64, checked_inputs: u64 } | IntervalSoundness | Unverified { reason: String }` (tagged/snake_case).
+  - `ProofCertificate`: `{ schema: u32, certificate_id: String, snapshot_hash: String, function_id: String, entity_revision: String, obligation_id: String, obligation_kind: ObligationKind, formula_hash: String, verifier: String, status: Status, kind: CertKind, witness_digest: String }` (`schema == 1`).
+  - `CertCheckResult`: `{ valid: bool, status: String, reason: Option<String> }` (`status` in `"VALID" | "STALE" | "TAMPERED" | "UNVERIFIED" | "FAILED"`).
+- Functions:
+  - `emit_certificates(snapshot: &Snapshot, function_id: &str, opts: &VerifyOptions) -> Result<Vec<ProofCertificate>, Diagnostic>`: runs `verify_function`, computes deterministic `witness_digest` (SHA-256 over `"verent:witness:1\0"` + canonical witness fields) and `certificate_id` (SHA-256 over `"verent:cert:1\0"` + canonical certificate fields excluding `certificate_id`); never marks `UNKNOWN` or `DISPROVED` obligations as `ExhaustiveFiniteDomain` or `VERIFIED`.
+  - `verify_certificate(snapshot: &Snapshot, cert: &ProofCertificate) -> Result<CertCheckResult, Diagnostic>`: independently recomputes `certificate_id` (`TAMPERED` if mismatch), checks `snapshot_hash` / `entity_revision` / recomputed obligation `formula_hash` (`STALE` if mismatch), rejects `Unverified` or non-`VERIFIED` (`UNVERIFIED`), and independently re-verifies the obligation and `witness_digest` (`VALID` or `FAILED`).
+
+### 18.4 Synthesis candidate ranking and verified optimisation (`src/synth.rs`)
+
+- Types (all deriving `Debug, Clone, PartialEq, Serialize, Deserialize`):
+  - `CandidateSpec`: `{ id: String, label: String, ops: Vec<EditOp> }`.
+  - `CandidateMetrics`: `{ all_verified: bool, non_vacuous: bool, compatible: bool, certified_obligations: usize, total_obligations: usize, bench_inputs: usize, total_steps: u64, max_steps: u64, baseline_total_steps: u64, step_delta: i64, step_reduction_pct: f64, c11_differential_ok: Option<bool> }`.
+  - `RankedCandidate`: `{ id: String, label: String, accepted: bool, rejection_reason: Option<String>, candidate_hash: Option<String>, metrics: CandidateMetrics, certificates: Vec<ProofCertificate> }`.
+  - `SynthesisReport`: `{ base_hash: String, target_function: String, baseline_total_steps: u64, ranked: Vec<RankedCandidate>, winner_id: Option<String> }`.
+- Functions:
+  - `rank_candidates(base: &Snapshot, target_function: &str, candidates: &[CandidateSpec], bench_inputs: &[Vec<Value>], verify_opts: &VerifyOptions, check_c11: bool) -> Result<SynthesisReport, Diagnostic>`:
+    - Measures `baseline_total_steps` on `base` over `bench_inputs`.
+    - For each candidate: applies `ops` (`apply_edits`), runs `check_compatibility` (must not be `Breaking`), runs `verify_function` (all `VERIFIED`, `vacuous == false`), emits and verifies proof certificates (`emit_certificates` + `verify_certificate`, all `VALID`), checks exact value equivalence on every `bench_inputs` entry via `verent::execute`, and when `check_c11 == true` compiles and runs a differential C11 harness check via host `cc`.
+    - Sorts deterministically: `accepted == true` first, then lowest `total_steps`, then lowest `max_steps`, then `id` lexicographically. Sets `winner_id` to top accepted candidate if any.
+
+### 18.5 CLI and M10 acceptance gates
+
+```sh
+verent compat BASE.json CANDIDATE.json
+verent certify SNAPSHOT.json MODULE.FUNCTION
+verent verify-cert SNAPSHOT.json CERT.json
+verent demo m10-pilot
+```
+
+`verent compat` prints the JSON `CompatReport` and exits `0` for valid snapshots (callers inspect `overall`). `verent certify` prints a JSON array of `ProofCertificate` records and exits `0`. `verent verify-cert` prints `CertCheckResult` and exits `0` iff `valid == true`.
+
+1. Preserve all M1–M9 tests, hashes, schemas 1–4 and CLI behaviours unchanged.
+2. `validate_req_graph`, `impact_of_requirement`, `governed_requirement_change` and `check_compatibility` satisfy all positive, negative, rollback and contract/bounds/signature/rename compatibility cases.
+3. `emit_certificates` and `verify_certificate` produce deterministic finite-domain certificates, reject tampered (`TAMPERED`) and stale (`STALE`) certificates, and refuse to forge `Unverified` / L1 `UNKNOWN` obligations as `VALID`.
+4. `rank_candidates` ranks an independently verified, compatible, certified, C11-differential-checked optimisation strictly ahead of the baseline with measured `step_reduction_pct > 0`, while rejecting faulty and contract-breaking candidates.
+5. `verent demo m10-pilot` demonstrates both a governed requirement change across multiple functions and an independently verified optimisation with measured step reduction vs the previous version.
+6. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. Stop after M10; do not commit without explicit approval.
