@@ -32,7 +32,7 @@ The historical [§10 plan](AI_NATIVE_LANGUAGE_SPEC_v0.1.md#10-milestone-plan) de
 
 ## M7 · Controlled experiment
 
-**Accepted 2026-12-19 (decision: hold on M8 pending live-LLM trial).** Depends on M6. Test whether the architecture helps using a benchmark harness, paired text and semantic workflows, measured metrics and a report. Publish reproducible raw results, discuss failures and explicitly decide whether to proceed, redesign or stop. [M7 evidence](STATUS.md#10-m7-evidence) records `src/bench.rs`, 10 frozen variants × 3 pairs (`60` offline calibration runs), [raw JSONL](../reports/m7_raw.jsonl), [report](../reports/m7_report.md) and all 202 tests passing in both debug and release. Live-LLM accuracy, real tokenizer counts and human review time remain unmeasured.
+**Accepted 2026-12-19 (live pilot decision: redesign semantic API before M8).** Depends on M6. Test whether the architecture helps using a benchmark harness, paired text and semantic workflows, measured metrics and a report. Publish reproducible raw results, discuss failures and explicitly decide whether to proceed, redesign or stop. [M7 evidence](STATUS.md#10-m7-evidence) records `src/bench.rs`, 60 offline calibration runs ([raw](../reports/m7_raw.jsonl), [report](../reports/m7_report.md)), 20 live `gemini-4-hydrogen-tiered-high` subagent runs with provider-reported tokens ([raw](../reports/m7_live_raw.jsonl), [analysis](../reports/m7_live_analysis.md)) and all 202 tests passing in both debug and release.
 
 ## M8 · Practical language subset
 

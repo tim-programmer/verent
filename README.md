@@ -128,7 +128,7 @@ Re-run the 60-attempt paired offline calibration or score external live-LLM JSON
 cargo run --offline --locked -- bench summarize reports/m7_raw.jsonl
 ```
 
-See [reports/m7_report.md](reports/m7_report.md) for the scripted-calibration results (`HOLD ON M8 (HARNESS READY; LIVE LLM TRIAL REQUIRED)`). Live-LLM accuracy, real tokenizer counts and human review latency are **not measured** until external paired trials are supplied to `verent bench summarize`.
+See [reports/m7_report.md](reports/m7_report.md) for the scripted offline calibration and [reports/m7_live_analysis.md](reports/m7_live_analysis.md) for the 20-run live `gemini-4-hydrogen-tiered-high` pilot (`REDESIGN SEMANTIC API SURFACE BEFORE M8`). Human review latency remains unmeasured.
 
 ## 9. Project memory
 

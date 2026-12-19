@@ -165,3 +165,9 @@ Every obligation that cannot be soundly proved or disproved yields `UNKNOWN`. Ev
 - Strict `accepted_attempts` requires `failure_mode.is_none() && oracle_passed && round_trip_ok && stale_rejected`. Every attempt — including failures — remains in byte/token/tool-call/elapsed distributions and denominators.
 - `AttemptRecord` stores `usize` byte/token/tool/unrelated counts, `u64` `seed`/`elapsed_ms`, and `changed_entities: Vec<String>`. `format_markdown_report(&BenchmarkSummary, &[AttemptRecord])` emits sorted unique `model_id` and `token_count_source` values from the attempts (e.g., `scripted-reference-workflow`, `estimated_bytes_div_4`) and labels combined I/O tokens explicitly.
 - `verent bench run --pairs 0` fails closed with a `Diagnostic` on stderr (exit 1).
+
+## D030 · Live M7 pilot decision: redesign semantic API before M8
+
+**Recorded 2026-12-19.** Executed 20 live isolated Antigravity subagent trials (10 variants × 1 pair × 2 arms) on `gemini-4-hydrogen-tiered-high` with real provider-reported tokens ([raw JSONL](../reports/m7_live_raw.jsonl), [analysis](../reports/m7_live_analysis.md)). Both arms achieved `10/10` accepted, `0` unrelated edits, `10/10` round-trip integrity, `10/10` stale rejection and `3/3` counterexample replay. However, **Text beat Semantic on 9/10 variants** (`24,332.5` vs `38,813.0` median uncached tokens, `+59.5%`; `17.0s` vs `38.5s`, `+126.5%`), driven by `9/10` semantic runs hitting 1–4 JSON/API `decode` retries (including probing serde error messages with dummy variants) and raw JSON AST verbosity.
+
+**Decision:** Keep M8 on hold and redesign the semantic API surface first (compact `.vrn` body/contract views & edits backed by IDs, discoverable `schema` op, larger W7 scale fixture, and `provider_reported` report banner fix), then re-run paired live trials at `pairs = 3`.
