@@ -10,13 +10,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use verent::{
-    apply_edits, check_compatibility, emit_c, emit_c_harness, emit_certificates, execute,
-    export_source, format_markdown_report, governed_requirement_change, handle_api_json,
-    import_source, parse_operations_json, rank_candidates, read_jsonl, run_metrology_pilot,
-    run_pilot_benchmark, schema_json, summarize_attempts, verify_certificate, write_jsonl,
-    write_w7_scale_fixture, Approval, CandidateSpec, Decision, Diagnostic, EditOp, Fault, Policy,
-    Primitive, ProofCertificate, Repository, Requirement, RequirementGraph, RequirementStatus,
-    Snapshot, Value, VerifyOptions, MAX_JSON_BYTES, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES,
+    apply_edits, check_compatibility, emit_c, emit_c_harness, emit_certificates, emit_llvm,
+    emit_llvm_harness, execute, export_source, format_markdown_report, governed_requirement_change,
+    handle_api_json, import_source, parse_operations_json, rank_candidates, read_jsonl,
+    run_metrology_pilot, run_pilot_benchmark, schema_json, summarize_attempts, verify_certificate,
+    write_jsonl, write_w7_scale_fixture, Approval, CandidateSpec, Decision, Diagnostic, EditOp,
+    Fault, Policy, Primitive, ProofCertificate, Repository, Requirement, RequirementGraph,
+    RequirementStatus, Snapshot, Value, VerifyOptions, MAX_JSON_BYTES, MAX_MANIFEST_BYTES,
+    MAX_SOURCE_BYTES,
 };
 
 /// A command failure: setup diagnostics or evaluator faults, both reported
@@ -63,6 +64,7 @@ fn help() {
     println!("  verent bench summarize RUNS.jsonl [--out-report PATH]");
     println!("  verent bench scale-fixture OUT_DIR");
     println!("  verent emit-c SNAPSHOT.json [--harness MODULE.FUNCTION]");
+    println!("  verent emit-llvm SNAPSHOT.json [--harness MODULE.FUNCTION]");
     println!("  verent compat BASE.json CANDIDATE.json");
     println!("  verent certify SNAPSHOT.json MODULE.FUNCTION");
     println!("  verent verify-cert SNAPSHOT.json CERT.json");
@@ -381,20 +383,26 @@ fn bench_summarize_cmd(args: &[OsString]) -> Result<(), Diagnostic> {
     write_json_line(&summary)
 }
 
-fn emit_c_cmd(snapshot_path: &Path, args: &[OsString]) -> Result<(), Diagnostic> {
+fn emit_target_cmd(
+    snapshot_path: &Path,
+    args: &[OsString],
+    op_path: &str,
+    emit_module: fn(&Snapshot) -> Result<String, Diagnostic>,
+    emit_harness: fn(&Snapshot, &str) -> Result<String, Diagnostic>,
+) -> Result<(), Diagnostic> {
     let snapshot = read_snapshot(snapshot_path)?;
     let source = match args {
-        [] => emit_c(&snapshot)?,
+        [] => emit_module(&snapshot)?,
         [flag, target] if flag == "--harness" => {
             let target_str = target
                 .to_str()
-                .ok_or_else(|| diagnostic("decode", "/emit_c", "target is not UTF-8"))?;
-            emit_c_harness(&snapshot, target_str)?
+                .ok_or_else(|| diagnostic("decode", op_path, "target is not UTF-8"))?;
+            emit_harness(&snapshot, target_str)?
         }
         _ => {
             return Err(diagnostic(
                 "usage",
-                "/emit_c",
+                op_path,
                 "expected SNAPSHOT.json [--harness MODULE.FUNCTION]",
             ));
         }
@@ -701,7 +709,16 @@ fn run(args: &[OsString]) -> Result<bool, Failure> {
             demo_m10_pilot()?;
         }
         [command, snapshot, rest @ ..] if command == "emit-c" => {
-            emit_c_cmd(Path::new(snapshot), rest)?;
+            emit_target_cmd(Path::new(snapshot), rest, "/emit_c", emit_c, emit_c_harness)?;
+        }
+        [command, snapshot, rest @ ..] if command == "emit-llvm" => {
+            emit_target_cmd(
+                Path::new(snapshot),
+                rest,
+                "/emit_llvm",
+                emit_llvm,
+                emit_llvm_harness,
+            )?;
         }
         [command, base, candidate] if command == "compat" => {
             compat_cmd(Path::new(base), Path::new(candidate))?;

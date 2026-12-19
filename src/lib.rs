@@ -5,6 +5,7 @@
 
 mod api;
 mod backend_c;
+mod backend_llvm;
 mod bench;
 mod cert;
 mod check;
@@ -24,6 +25,7 @@ mod verify;
 
 pub use api::{handle_api_json, parse_operations_json, schema_json, ApiRequest, ApiResponse};
 pub use backend_c::{emit_c, emit_c_harness};
+pub use backend_llvm::{emit_llvm, emit_llvm_harness};
 pub use bench::{
     format_markdown_report, read_jsonl, run_pilot_benchmark, summarize_attempts, write_jsonl,
     write_w7_scale_fixture, Arm, ArmStats, AttemptRecord, BenchmarkSummary, DistributionStats,

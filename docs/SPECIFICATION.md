@@ -722,3 +722,28 @@ verent demo m10-pilot
 4. `rank_candidates` ranks an independently verified, compatible, certified, C11-differential-checked optimisation strictly ahead of the baseline with measured `step_reduction_pct > 0`, while rejecting faulty and contract-breaking candidates.
 5. `verent demo m10-pilot` demonstrates both a governed requirement change across multiple functions and an independently verified optimisation with measured step reduction vs the previous version.
 6. `cargo fmt --all -- --check`, `cargo build --offline --locked --all-targets`, `cargo clippy --offline --locked --all-targets -- -D warnings`, debug and release `cargo test --offline --locked` all pass. Stop after M10; do not commit without explicit approval.
+
+## 19. Optional textual LLVM IR backend
+
+### 19.1 Scope and compatibility
+
+An optional textual LLVM IR backend (`src/backend_llvm.rs`) complements the C11 backend (`src/backend_c.rs`) with zero new Cargo dependencies. Program schemas 1–4, canonical bytes, hashes, `src/backend_c.rs`, and all 254 M1–M10/`H1` tests remain unchanged.
+
+### 19.2 API and CLI
+
+- Public API (re-exported in `src/lib.rs`):
+  - `emit_llvm(snapshot: &Snapshot) -> Result<String, Diagnostic>`
+  - `emit_llvm_harness(snapshot: &Snapshot, function: &str) -> Result<String, Diagnostic>`
+- CLI:
+  - `verent emit-llvm SNAPSHOT.json [--harness MODULE.FUNCTION]`
+- `emit_llvm_harness` accepts scalar parameters only (returning `Diagnostic` code `"unsupported"` for L1 composite parameters, while printing L1 return values as JSON) and returns `"unknown_reference"` for unknown function targets.
+
+### 19.3 IR contract and fault parity
+
+- Uses modern opaque-pointer (`ptr`) textual LLVM IR validated by `llvm-as` and compilable with `clang -O1 -Wno-override-module` (tested against host LLVM `23.1.7`).
+- Covers schemas 1–4 scalar and L1 constructs: `u8..u64`, `i8..i64`, `bool`, `unit`, checked `add`/`sub`/`mul`/`div`, explicit `widen`/`convert`, refinement bounds checks, `if`, short-circuit `&&`/`||`, acyclic calls, `record`, `array`, `enum`, exhaustive `match`, and bounded `for_range` with `invariant` and `loop_limit` (`MAX_LOOP_ITERS = 1_024`).
+- Uses native LLVM overflow intrinsics (`@llvm.sadd.with.overflow.*`, `@llvm.ssub.with.overflow.*`, `@llvm.smul.with.overflow.*`, `@llvm.uadd.with.overflow.*`, `@llvm.usub.with.overflow.*`, `@llvm.umul.with.overflow.*`) rather than `__int128` extensions.
+- Exports predictable C-linkable function names `@verent_fn_<sanitized_id>(ptr noalias %fault_slot, <params>...) -> <ret_ty>` with explicit fault codes written to `%fault_slot` (`0=ok`, `1=overflow`, `2=division_by_zero`, `3=conversion`, `4=refinement`, `5=out_of_bounds`, `6=invariant`, `7=loop_limit`), matching `verent::execute` and `src/backend_c.rs`.
+- Uses `{ i32, <p0>, <p1>, ... }` struct layout for `Enum` (tag in field 0, optional payload slots following).
+- Emits an explicit header comment listing `snapshot_hash` and all unverified target constraints (`wcet`, `stack_budget`, `mmio_memory_ordering`, `dma_aliasing`, `interrupt_latency`, target ABI/endianness).
+- `emit_llvm_harness` prints JSON matching `emit_c_harness` (`{"value":...}` on stdout with exit `0`, `{"code":"...","function":"..."}` on stderr with exit `1`).

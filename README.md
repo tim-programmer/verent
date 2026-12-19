@@ -6,7 +6,7 @@ Verent 0.1.0 · repository and CLI `verent` · source extension `.vrn`
 
 Verent is a programming system for AI authors and human reviewers. Its Rust kernel works directly with a structured program. References use stable logical IDs so a caller can survive a callee rename without a source rewrite.
 
-**M0 through M10 are accepted (complete M0–M10 roadmap).** Verent includes the scalar and L1 semantic kernel (schemas 1–4: `record`, `array`, unified `enum`, exhaustive `match`, pure bounded `for_range` with invariants), reversible `.vrn` + manifest projection, bounded checked interpreter, `requires`/`ensures` verifier (`verent-exact:1` + pluggable `QF_BV` SMT-LIB 2 adapter, honest `UNKNOWN` for L1), compact semantic agent interface (`verent schema`, `api_version: 1`, `replace_body_vrn`/`replace_contracts_vrn`), in-memory transactional repository with governance and owner approvals, the §10.1 ADC vertical slice, the M7 paired benchmark harness + live trial reports, workloads W1–W10, sidecar effect/ownership checking, a checked C11 backend (`verent emit-c`), simulated metrology pilot (`verent demo m9-pilot`), requirement/decision graph & semantic compatibility (`verent compat`), feasible proof certificates (`verent certify`, `verent verify-cert`), and verified synthesis candidate ranking (`verent demo m10-pilot`). See [current results and limitations](docs/STATUS.md).
+**M0 through M10 are accepted (complete M0–M10 roadmap, plus hardening pass `H1` and optional LLVM IR backend).** Verent includes the scalar and L1 semantic kernel (schemas 1–4: `record`, `array`, unified `enum`, exhaustive `match`, pure bounded `for_range` with invariants), reversible `.vrn` + manifest projection, bounded checked interpreter, `requires`/`ensures` verifier (`verent-exact:1` + pluggable `QF_BV` SMT-LIB 2 adapter, honest `UNKNOWN` for L1), compact semantic agent interface (`verent schema`, `api_version: 1`, `replace_body_vrn`/`replace_contracts_vrn`), in-memory transactional repository with governance and owner approvals, the §10.1 ADC vertical slice, the M7 paired benchmark harness + live trial reports, workloads W1–W10, sidecar effect/ownership checking, dual code-generation backends (checked C11 via `verent emit-c` and optional textual LLVM IR via `verent emit-llvm`), simulated metrology pilot (`verent demo m9-pilot`), requirement/decision graph & semantic compatibility (`verent compat`), feasible proof certificates (`verent certify`, `verent verify-cert`), and verified synthesis candidate ranking (`verent demo m10-pilot`). See [current results and limitations](docs/STATUS.md).
 
 ## 1. Build and test
 
@@ -152,7 +152,7 @@ Run the simulated metrology + W10 ring-buffer pilot (effect-checked, fault-injec
 cargo run --offline --locked -- demo m9-pilot
 ```
 
-Emit checked C11 (`-std=c11 -Wall -Wextra -Werror`) with an optional scalar JSON CLI harness:
+Emit checked C11 (`-std=c11 -Wall -Wextra -Werror`) or optional textual LLVM IR (opaque `ptr`, native overflow intrinsics, `clang -O1 -Wno-override-module`) with an optional scalar JSON CLI harness:
 
 ```sh
 m9_dir=$(mktemp -d)
@@ -160,9 +160,12 @@ m9_dir=$(mktemp -d)
 ./target/debug/verent emit-c "$m9_dir/adc.json" --harness metrology.adc_to_mv > "$m9_dir/adc.c"
 cc -std=c11 -Wall -Wextra -Werror -O1 "$m9_dir/adc.c" -o "$m9_dir/adc_bin"
 "$m9_dir/adc_bin" 4095
+./target/debug/verent emit-llvm "$m9_dir/adc.json" --harness metrology.adc_to_mv > "$m9_dir/adc.ll"
+clang -O1 -Wno-override-module "$m9_dir/adc.ll" -o "$m9_dir/adc_llvm_bin"
+"$m9_dir/adc_llvm_bin" 4095
 ```
 
-See [SPECIFICATION §17](docs/SPECIFICATION.md#17-systems-and-embedded-pilot-m9) and [D034](docs/DECISIONS.md#d034--m9-effectsownership-model-c11-backend-and-simulated-metrology-pilot).
+See [SPECIFICATION §17](docs/SPECIFICATION.md#17-systems-and-embedded-pilot-m9), [§19](docs/SPECIFICATION.md#19-optional-textual-llvm-ir-backend), [D034](docs/DECISIONS.md#d034--m9-effectsownership-model-c11-backend-and-simulated-metrology-pilot), and [D036](docs/DECISIONS.md#d036--dual-code-generation-backends-c11-and-optional-textual-llvm-ir).
 
 ## 11. Advanced AI-native tooling (M10)
 
