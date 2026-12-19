@@ -3,6 +3,7 @@
 use crate::model::*;
 use crate::query::{entity_kind, SymbolKind};
 use crate::snapshot::Snapshot;
+use crate::text::{parse_function_body_vrn, parse_function_contracts_vrn};
 use crate::verify::obligations_for_function;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -46,11 +47,24 @@ pub enum EditOp {
         expected_entity_revision: String,
         body: Vec<Stmt>,
     },
+    ReplaceBodyVrn {
+        entity: String,
+        expected_entity_revision: String,
+        body_vrn: String,
+    },
     ReplaceContracts {
         entity: String,
         expected_entity_revision: String,
         requires: Vec<Pred>,
         ensures: Vec<Pred>,
+    },
+    ReplaceContractsVrn {
+        entity: String,
+        expected_entity_revision: String,
+        #[serde(default)]
+        requires_vrn: Vec<String>,
+        #[serde(default)]
+        ensures_vrn: Vec<String>,
     },
     UpdateSignature {
         entity: String,
@@ -212,6 +226,24 @@ pub fn apply_edits(snapshot: &Snapshot, operations: &[EditOp]) -> Result<Snapsho
                 };
                 f.body = body.clone();
             }
+            EditOp::ReplaceBodyVrn {
+                entity,
+                expected_entity_revision,
+                body_vrn,
+            } => {
+                check_existing_revision(
+                    snapshot,
+                    &mut edited_existing,
+                    entity,
+                    expected_entity_revision,
+                    &path,
+                )?;
+                let body = parse_function_body_vrn(snapshot, entity, body_vrn)?;
+                let Some(f) = program.functions.iter_mut().find(|f| &f.id == entity) else {
+                    return Err(wrong_top_level_kind(entity, "function", &path));
+                };
+                f.body = body;
+            }
             EditOp::ReplaceContracts {
                 entity,
                 expected_entity_revision,
@@ -230,6 +262,27 @@ pub fn apply_edits(snapshot: &Snapshot, operations: &[EditOp]) -> Result<Snapsho
                 };
                 f.requires = requires.clone();
                 f.ensures = ensures.clone();
+            }
+            EditOp::ReplaceContractsVrn {
+                entity,
+                expected_entity_revision,
+                requires_vrn,
+                ensures_vrn,
+            } => {
+                check_existing_revision(
+                    snapshot,
+                    &mut edited_existing,
+                    entity,
+                    expected_entity_revision,
+                    &path,
+                )?;
+                let (requires, ensures) =
+                    parse_function_contracts_vrn(snapshot, entity, requires_vrn, ensures_vrn)?;
+                let Some(f) = program.functions.iter_mut().find(|f| &f.id == entity) else {
+                    return Err(wrong_top_level_kind(entity, "function", &path));
+                };
+                f.requires = requires;
+                f.ensures = ensures;
             }
             EditOp::UpdateSignature {
                 entity,
@@ -531,10 +584,11 @@ fn collect_op_change_kinds(operations: &[EditOp]) -> BTreeMap<&str, ChangeKind> 
             EditOp::Rename { entity, .. } => {
                 map.insert(entity.as_str(), ChangeKind::Renamed);
             }
-            EditOp::ReplaceBody { entity, .. } => {
+            EditOp::ReplaceBody { entity, .. } | EditOp::ReplaceBodyVrn { entity, .. } => {
                 map.insert(entity.as_str(), ChangeKind::BodyChanged);
             }
-            EditOp::ReplaceContracts { entity, .. } => {
+            EditOp::ReplaceContracts { entity, .. }
+            | EditOp::ReplaceContractsVrn { entity, .. } => {
                 map.insert(entity.as_str(), ChangeKind::ContractChanged);
             }
             EditOp::UpdateSignature { entity, .. } => {
@@ -736,5 +790,59 @@ fn f(x: T) -> u16 {
         .unwrap();
         assert_eq!(s1.program().schema, 1);
         assert_eq!(s1.hash(), base.hash());
+    }
+
+    #[test]
+    fn replace_body_and_contracts_vrn_update_schemas_and_preserve_ids() {
+        let base = import_source(
+            "module metrology;
+type Adc12 = u16 where 0 <= value <= 4095;
+fn adc_to_mv(sample: Adc12) -> u32 {
+    return 0u32;
+}",
+            None,
+        )
+        .unwrap();
+        let fn_id = base.resolve("metrology", "adc_to_mv").unwrap().to_owned();
+        let rev = base.revision(&fn_id).unwrap().to_owned();
+
+        let repaired = apply_edits(
+            &base,
+            &[EditOp::ReplaceBodyVrn {
+                entity: fn_id.clone(),
+                expected_entity_revision: rev,
+                body_vrn: "return (widen<u32>(sample) * 3300u32) / 4095u32;".into(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(repaired.program().schema, 2);
+
+        let rev2 = repaired.revision(&fn_id).unwrap().to_owned();
+        let contracted = apply_edits(
+            &repaired,
+            &[EditOp::ReplaceContractsVrn {
+                entity: fn_id.clone(),
+                expected_entity_revision: rev2,
+                requires_vrn: vec![],
+                ensures_vrn: vec![
+                    "result <= 3300u32".into(),
+                    "(sample == 0u16) ==> (result == 0u32)".into(),
+                    "(sample == 4095u16) ==> (result == 3300u32)".into(),
+                ],
+            }],
+        )
+        .unwrap();
+        assert_eq!(contracted.program().schema, 3);
+        let impact = analyze_impact(
+            &repaired,
+            &[EditOp::ReplaceContractsVrn {
+                entity: fn_id.clone(),
+                expected_entity_revision: repaired.revision(&fn_id).unwrap().to_owned(),
+                requires_vrn: vec![],
+                ensures_vrn: vec!["result <= 3300u32".into()],
+            }],
+        )
+        .unwrap();
+        assert_eq!(impact.changes[0].change_kind, ChangeKind::ContractChanged);
     }
 }

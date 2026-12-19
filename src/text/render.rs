@@ -1,5 +1,7 @@
 use super::{display_name, primitive_name};
-use crate::{Expr, Op, Pred, Snapshot, Stmt, TypeRef};
+use crate::{
+    ContractSummary, Expr, Function, Module, Op, Pred, Program, Snapshot, Stmt, TypeDef, TypeRef,
+};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -9,6 +11,26 @@ struct Renderer<'a> {
 }
 
 impl<'a> Renderer<'a> {
+    fn from_program(program: &'a Program) -> Self {
+        Self {
+            modules: program
+                .modules
+                .iter()
+                .map(|module| (module.id.as_str(), module.name.as_str()))
+                .collect(),
+            members: program
+                .types
+                .iter()
+                .map(|ty| (ty.id.as_str(), (ty.module.as_str(), ty.name.as_str())))
+                .chain(
+                    program
+                        .functions
+                        .iter()
+                        .map(|f| (f.id.as_str(), (f.module.as_str(), f.name.as_str()))),
+                )
+                .collect(),
+        }
+    }
     fn qualified(&self, out: &mut String, current: &str, id: &str) {
         let (module, name) = self.members[id];
         if module != current {
@@ -145,6 +167,83 @@ impl<'a> Renderer<'a> {
             }
         }
     }
+    fn render_module_header(&self, out: &mut String, module: &Module) {
+        out.push_str("module ");
+        display_name(out, &module.name);
+        out.push_str(";\n");
+        for imported in &module.imports {
+            out.push_str("import ");
+            display_name(out, self.modules[imported.as_str()]);
+            out.push_str(";\n");
+        }
+    }
+
+    fn render_type(&self, out: &mut String, ty: &TypeDef) {
+        out.push_str("type ");
+        display_name(out, &ty.name);
+        write!(out, " = {}", primitive_name(ty.repr)).expect("string writes cannot fail");
+        if let Some(bounds) = &ty.bounds {
+            write!(out, " where {} <= value <= {}", bounds.min, bounds.max)
+                .expect("string writes cannot fail");
+        }
+        out.push_str(";\n");
+    }
+
+    fn render_function(&self, out: &mut String, module_id: &str, function: &Function) {
+        let mut locals: BTreeMap<_, _> = function
+            .params
+            .iter()
+            .map(|param| (param.id.as_str(), param.name.as_str()))
+            .collect();
+        out.push_str("fn ");
+        display_name(out, &function.name);
+        out.push('(');
+        for (i, param) in function.params.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            display_name(out, &param.name);
+            out.push_str(": ");
+            self.ty(out, module_id, &param.ty);
+        }
+        out.push_str(") -> ");
+        self.ty(out, module_id, &function.result);
+        if function.requires.is_empty() && function.ensures.is_empty() {
+            out.push_str(" {\n");
+        } else {
+            out.push('\n');
+            for pred in &function.requires {
+                out.push_str("    requires ");
+                Self::pred(out, &locals, pred, false, false);
+                out.push('\n');
+            }
+            for pred in &function.ensures {
+                out.push_str("    ensures ");
+                Self::pred(out, &locals, pred, true, false);
+                out.push('\n');
+            }
+            out.push_str("{\n");
+        }
+        for stmt in &function.body {
+            match stmt {
+                Stmt::Let { binding, value } => {
+                    out.push_str("    let ");
+                    display_name(out, &binding.name);
+                    out.push_str(": ");
+                    self.ty(out, module_id, &binding.ty);
+                    out.push_str(" = ");
+                    self.expr(out, module_id, &locals, value, false);
+                    locals.insert(&binding.id, &binding.name);
+                }
+                Stmt::Return(expr) => {
+                    out.push_str("    return ");
+                    self.expr(out, module_id, &locals, expr, false);
+                }
+            }
+            out.push_str(";\n");
+        }
+        out.push_str("}\n");
+    }
 }
 
 fn op_symbol(op: Op) -> &'static str {
@@ -160,26 +259,71 @@ fn op_symbol(op: Op) -> &'static str {
     }
 }
 
+pub(super) fn render_entity(snapshot: &Snapshot, entity_id: &str) -> Option<String> {
+    let program = snapshot.program();
+    let renderer = Renderer::from_program(program);
+    let mut out = String::new();
+    if let Ok(idx) = program
+        .modules
+        .binary_search_by(|m| m.id.as_str().cmp(entity_id))
+    {
+        renderer.render_module_header(&mut out, &program.modules[idx]);
+        return Some(out.trim_end_matches('\n').to_owned());
+    }
+    if let Ok(idx) = program
+        .types
+        .binary_search_by(|t| t.id.as_str().cmp(entity_id))
+    {
+        renderer.render_type(&mut out, &program.types[idx]);
+        return Some(out.trim_end_matches('\n').to_owned());
+    }
+    if let Ok(idx) = program
+        .functions
+        .binary_search_by(|f| f.id.as_str().cmp(entity_id))
+    {
+        let f = &program.functions[idx];
+        renderer.render_function(&mut out, &f.module, f);
+        return Some(out.trim_end_matches('\n').to_owned());
+    }
+    None
+}
+
+pub(super) fn render_contract_summary(snapshot: &Snapshot, summary: &ContractSummary) -> String {
+    let program = snapshot.program();
+    let renderer = Renderer::from_program(program);
+    let locals: BTreeMap<_, _> = summary
+        .params
+        .iter()
+        .map(|param| (param.id.as_str(), param.name.as_str()))
+        .collect();
+    let mut out = String::new();
+    out.push_str("fn ");
+    display_name(&mut out, &summary.name);
+    out.push('(');
+    for (i, param) in summary.params.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        display_name(&mut out, &param.name);
+        out.push_str(": ");
+        renderer.ty(&mut out, &summary.module, &param.ty);
+    }
+    out.push_str(") -> ");
+    renderer.ty(&mut out, &summary.module, &summary.result);
+    for pred in &summary.requires {
+        out.push_str("\n    requires ");
+        Renderer::pred(&mut out, &locals, pred, false, false);
+    }
+    for pred in &summary.ensures {
+        out.push_str("\n    ensures ");
+        Renderer::pred(&mut out, &locals, pred, true, false);
+    }
+    out
+}
+
 pub(super) fn render(snapshot: &Snapshot) -> String {
     let program = snapshot.program();
-    let renderer = Renderer {
-        modules: program
-            .modules
-            .iter()
-            .map(|module| (module.id.as_str(), module.name.as_str()))
-            .collect(),
-        members: program
-            .types
-            .iter()
-            .map(|ty| (ty.id.as_str(), (ty.module.as_str(), ty.name.as_str())))
-            .chain(
-                program
-                    .functions
-                    .iter()
-                    .map(|f| (f.id.as_str(), (f.module.as_str(), f.name.as_str()))),
-            )
-            .collect(),
-    };
+    let renderer = Renderer::from_program(program);
     // Index members by owner in normalized ID order (avoid rescanning the
     // entire entity collection for each module).
     let mut types: BTreeMap<&str, Vec<_>> = BTreeMap::new();
@@ -196,78 +340,14 @@ pub(super) fn render(snapshot: &Snapshot) -> String {
         if index > 0 {
             out.push('\n');
         }
-        out.push_str("module ");
-        display_name(&mut out, &module.name);
-        out.push_str(";\n");
-        for imported in &module.imports {
-            out.push_str("import ");
-            display_name(&mut out, renderer.modules[imported.as_str()]);
-            out.push_str(";\n");
-        }
+        renderer.render_module_header(&mut out, module);
         for ty in types.get(module.id.as_str()).into_iter().flatten() {
-            out.push_str("\ntype ");
-            display_name(&mut out, &ty.name);
-            write!(out, " = {}", primitive_name(ty.repr)).expect("string writes cannot fail");
-            if let Some(bounds) = &ty.bounds {
-                write!(out, " where {} <= value <= {}", bounds.min, bounds.max)
-                    .expect("string writes cannot fail");
-            }
-            out.push_str(";\n");
+            out.push('\n');
+            renderer.render_type(&mut out, ty);
         }
         for function in functions.get(module.id.as_str()).into_iter().flatten() {
-            let mut locals: BTreeMap<_, _> = function
-                .params
-                .iter()
-                .map(|param| (param.id.as_str(), param.name.as_str()))
-                .collect();
-            out.push_str("\nfn ");
-            display_name(&mut out, &function.name);
-            out.push('(');
-            for (i, param) in function.params.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                display_name(&mut out, &param.name);
-                out.push_str(": ");
-                renderer.ty(&mut out, &module.id, &param.ty);
-            }
-            out.push_str(") -> ");
-            renderer.ty(&mut out, &module.id, &function.result);
-            if function.requires.is_empty() && function.ensures.is_empty() {
-                out.push_str(" {\n");
-            } else {
-                out.push('\n');
-                for pred in &function.requires {
-                    out.push_str("    requires ");
-                    Renderer::pred(&mut out, &locals, pred, false, false);
-                    out.push('\n');
-                }
-                for pred in &function.ensures {
-                    out.push_str("    ensures ");
-                    Renderer::pred(&mut out, &locals, pred, true, false);
-                    out.push('\n');
-                }
-                out.push_str("{\n");
-            }
-            for stmt in &function.body {
-                match stmt {
-                    Stmt::Let { binding, value } => {
-                        out.push_str("    let ");
-                        display_name(&mut out, &binding.name);
-                        out.push_str(": ");
-                        renderer.ty(&mut out, &module.id, &binding.ty);
-                        out.push_str(" = ");
-                        renderer.expr(&mut out, &module.id, &locals, value, false);
-                        locals.insert(&binding.id, &binding.name);
-                    }
-                    Stmt::Return(expr) => {
-                        out.push_str("    return ");
-                        renderer.expr(&mut out, &module.id, &locals, expr, false);
-                    }
-                }
-                out.push_str(";\n");
-            }
-            out.push_str("}\n");
+            out.push('\n');
+            renderer.render_function(&mut out, &module.id, function);
         }
     }
     out

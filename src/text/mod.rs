@@ -4,7 +4,7 @@ mod parser;
 mod render;
 mod resolve;
 
-use crate::{Diagnostic, Primitive, Snapshot};
+use crate::{ContractSummary, Diagnostic, Function, Pred, Primitive, Snapshot, Stmt};
 use std::fmt::Write;
 
 /// Accommodates the expansion from short IDs to qualified names in source.
@@ -28,6 +28,89 @@ pub fn export_source(snapshot: &Snapshot) -> Result<(String, Vec<u8>), Diagnosti
         return Err(limit("source or manifest exceeds the export byte limit"));
     }
     Ok((source, manifest))
+}
+
+pub(crate) fn render_entity_vrn(snapshot: &Snapshot, entity_id: &str) -> Option<String> {
+    render::render_entity(snapshot, entity_id)
+}
+
+pub(crate) fn render_contract_summary_vrn(
+    snapshot: &Snapshot,
+    summary: &ContractSummary,
+) -> String {
+    render::render_contract_summary(snapshot, summary)
+}
+
+pub(crate) fn parse_function_body_vrn(
+    snapshot: &Snapshot,
+    function_id: &str,
+    body_vrn: &str,
+) -> Result<Vec<Stmt>, Diagnostic> {
+    if body_vrn.len() > MAX_SOURCE_BYTES {
+        return Err(limit("source exceeds 128 MiB"));
+    }
+    let function = find_function_for_vrn(snapshot, function_id)?;
+    let (raw_lets, raw_result) = parser::parse_body(body_vrn)?;
+    resolve::resolve_body(snapshot, function, raw_lets, raw_result)
+}
+
+pub(crate) fn parse_function_contracts_vrn(
+    snapshot: &Snapshot,
+    function_id: &str,
+    requires_vrn: &[String],
+    ensures_vrn: &[String],
+) -> Result<(Vec<Pred>, Vec<Pred>), Diagnostic> {
+    let function = find_function_for_vrn(snapshot, function_id)?;
+    let mut raw_requires = Vec::with_capacity(requires_vrn.len());
+    for clause in requires_vrn {
+        if clause.len() > MAX_SOURCE_BYTES {
+            return Err(limit("source exceeds 128 MiB"));
+        }
+        raw_requires.push(parser::parse_pred_only(clause, false)?);
+    }
+    let mut raw_ensures = Vec::with_capacity(ensures_vrn.len());
+    for clause in ensures_vrn {
+        if clause.len() > MAX_SOURCE_BYTES {
+            return Err(limit("source exceeds 128 MiB"));
+        }
+        raw_ensures.push(parser::parse_pred_only(clause, true)?);
+    }
+    resolve::resolve_contracts(snapshot, function, raw_requires, raw_ensures)
+}
+
+fn find_function_for_vrn<'a>(
+    snapshot: &'a Snapshot,
+    function_id: &str,
+) -> Result<&'a Function, Diagnostic> {
+    let program = snapshot.program();
+    if let Ok(idx) = program
+        .functions
+        .binary_search_by(|f| f.id.as_str().cmp(function_id))
+    {
+        return Ok(&program.functions[idx]);
+    }
+    if program
+        .modules
+        .binary_search_by(|m| m.id.as_str().cmp(function_id))
+        .is_ok()
+        || program
+            .types
+            .binary_search_by(|t| t.id.as_str().cmp(function_id))
+            .is_ok()
+    {
+        return Err(Diagnostic::new(
+            "wrong_kind",
+            "/entity",
+            format!("entity {function_id} must be a function"),
+            Some(function_id),
+        ));
+    }
+    Err(Diagnostic::new(
+        "unknown_reference",
+        "/entity",
+        format!("unknown entity ID {function_id}"),
+        Some(function_id),
+    ))
 }
 
 fn limit(message: &str) -> Diagnostic {
@@ -280,5 +363,52 @@ fn `ensures`(result: u8, `requires`: u8) -> u8
             None
         )
         .is_err());
+    }
+
+    #[test]
+    fn parse_body_and_contracts_vrn_reuse_snapshot_ids() {
+        let snap = import_source(
+            "module metrology;
+type Adc12 = u16 where 0 <= value <= 4095;
+fn helper(x: u32) -> u32 { return x; }
+fn adc_to_mv(sample: Adc12) -> u32 { return 0u32; }",
+            None,
+        )
+        .unwrap();
+        let fn_id = snap.resolve("metrology", "adc_to_mv").unwrap();
+        let body = parse_function_body_vrn(
+            &snap,
+            fn_id,
+            "let scaled: u32 = widen<u32>(sample) * 3300u32; return helper(scaled) / 4095u32;",
+        )
+        .unwrap();
+        assert_eq!(body.len(), 2);
+
+        let braced = parse_function_body_vrn(&snap, fn_id, "{ return 123u32; }").unwrap();
+        assert_eq!(braced.len(), 1);
+
+        let (reqs, enss) = parse_function_contracts_vrn(
+            &snap,
+            fn_id,
+            &["sample >= 0".into()],
+            &[
+                "result <= 3300".into(),
+                "sample == 0 ==> result == 0".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(enss.len(), 2);
+
+        // `result` in requires is rejected
+        assert_eq!(
+            parse_function_contracts_vrn(&snap, fn_id, &["result == 0".into()], &[])
+                .unwrap_err()
+                .code,
+            "out_of_scope"
+        );
+
+        let rendered = render_entity_vrn(&snap, fn_id).unwrap();
+        assert!(rendered.starts_with("fn adc_to_mv(sample: Adc12) -> u32"));
     }
 }

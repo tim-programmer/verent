@@ -2,6 +2,7 @@
 
 use crate::model::*;
 use crate::snapshot::Snapshot;
+use crate::text::{render_contract_summary_vrn, render_entity_vrn};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -104,6 +105,30 @@ pub struct ContextPackage {
     pub types: Vec<TypeDef>,
     pub callee_contracts: Vec<ContractSummary>,
     pub caller_contracts: Vec<ContractSummary>,
+    pub omitted: Vec<Omission>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CompactSymbol {
+    pub id: String,
+    pub revision: String,
+    pub vrn: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CompactContextPackage {
+    pub snapshot_hash: String,
+    pub entity: String,
+    pub goal: ContextGoal,
+    pub budget_bytes: usize,
+    pub bytes_used: usize,
+    pub truncated: bool,
+    pub blocked: bool,
+    pub target_vrn: Option<String>,
+    pub types_vrn: Vec<CompactSymbol>,
+    pub callee_vrn_summaries: Vec<CompactSymbol>,
+    pub caller_vrn_summaries: Vec<CompactSymbol>,
     pub omitted: Vec<Omission>,
     pub continuation: Option<String>,
 }
@@ -326,6 +351,119 @@ pub fn get_context(
                         reason: "summarized_contract_only".into(),
                     });
                     package.caller_contracts.push(summary.clone());
+                }
+            }
+        } else {
+            package.truncated = true;
+            package.continuation = Some(format!("offset:{offset}"));
+            for remaining in &items[offset..] {
+                if remaining.required {
+                    package.blocked = true;
+                }
+                package.omitted.push(Omission {
+                    id: remaining.item.id().to_owned(),
+                    kind: remaining.item.kind(),
+                    reason: "budget_exceeded".into(),
+                });
+            }
+            break;
+        }
+    }
+
+    Ok(package)
+}
+
+pub(crate) fn get_context_compact(
+    snapshot: &Snapshot,
+    request: &ContextRequest,
+) -> Result<CompactContextPackage, Diagnostic> {
+    let target = describe_entity(snapshot, &request.entity)?;
+    let budget_bytes = request.budget_bytes.unwrap_or(DEFAULT_CONTEXT_BUDGET_BYTES);
+    let items = build_context_items(snapshot, &target, request.goal);
+
+    let start_idx = match &request.continuation {
+        None => 0,
+        Some(token) => parse_continuation(token, items.len(), &request.entity)?,
+    };
+
+    let mut package = CompactContextPackage {
+        snapshot_hash: snapshot.hash().to_owned(),
+        entity: request.entity.clone(),
+        goal: request.goal,
+        budget_bytes,
+        bytes_used: 0,
+        truncated: false,
+        blocked: false,
+        target_vrn: None,
+        types_vrn: Vec::new(),
+        callee_vrn_summaries: Vec::new(),
+        caller_vrn_summaries: Vec::new(),
+        omitted: Vec::new(),
+        continuation: None,
+    };
+
+    for (offset, entry) in items.iter().enumerate().skip(start_idx) {
+        enum CompactPrepared {
+            Target(String),
+            Type(CompactSymbol),
+            Callee(CompactSymbol),
+            Caller(CompactSymbol),
+        }
+        let (prepared, item_bytes) = match &entry.item {
+            ContextItem::Target(_) => {
+                let vrn = render_entity_vrn(snapshot, entry.item.id()).unwrap_or_default();
+                let bytes = serde_json::to_vec(&vrn).expect("serializable").len();
+                (CompactPrepared::Target(vrn), bytes)
+            }
+            ContextItem::Type(td) => {
+                let sym = CompactSymbol {
+                    id: td.id.clone(),
+                    revision: snapshot.revision(&td.id).unwrap_or("").to_owned(),
+                    vrn: render_entity_vrn(snapshot, &td.id).unwrap_or_default(),
+                };
+                let bytes = serde_json::to_vec(&sym).expect("serializable").len();
+                (CompactPrepared::Type(sym), bytes)
+            }
+            ContextItem::CalleeContract(summary) => {
+                let sym = CompactSymbol {
+                    id: summary.id.clone(),
+                    revision: summary.revision.clone(),
+                    vrn: render_contract_summary_vrn(snapshot, summary),
+                };
+                let bytes = serde_json::to_vec(&sym).expect("serializable").len();
+                (CompactPrepared::Callee(sym), bytes)
+            }
+            ContextItem::CallerContract(summary) => {
+                let sym = CompactSymbol {
+                    id: summary.id.clone(),
+                    revision: summary.revision.clone(),
+                    vrn: render_contract_summary_vrn(snapshot, summary),
+                };
+                let bytes = serde_json::to_vec(&sym).expect("serializable").len();
+                (CompactPrepared::Caller(sym), bytes)
+            }
+        };
+
+        if package.bytes_used.saturating_add(item_bytes) <= budget_bytes {
+            package.bytes_used += item_bytes;
+            match prepared {
+                CompactPrepared::Target(vrn) => package.target_vrn = Some(vrn),
+                CompactPrepared::Type(sym) => package.types_vrn.push(sym),
+                CompactPrepared::Callee(sym) => {
+                    package.omitted.push(Omission {
+                        id: sym.id.clone(),
+                        kind: SymbolKind::Function,
+                        reason: "summarized_contract_only".into(),
+                    });
+                    package.callee_vrn_summaries.push(sym);
+                }
+                CompactPrepared::Caller(sym) => {
+                    package.omitted.push(Omission {
+                        id: sym.id.clone(),
+                        kind: SymbolKind::Function,
+                        reason: "summarized_contract_only".into(),
+                    });
+                    package.caller_vrn_summaries.push(sym);
                 }
             }
         } else {

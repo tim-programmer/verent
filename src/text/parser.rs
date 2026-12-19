@@ -258,6 +258,50 @@ pub(super) fn parse(source: &str) -> Result<Vec<Module>, Diagnostic> {
     Ok(modules)
 }
 
+pub(super) fn parse_body(source: &str) -> Result<(Vec<(Binding, Expr)>, Expr), Diagnostic> {
+    let mut lexer = Lexer { source, offset: 0 };
+    let current = lexer.next()?;
+    let mut parser = Parser {
+        lexer,
+        current,
+        budget: crate::MAX_JSON_BYTES,
+    };
+    let braced = parser.eat(TokenKind::Symbol("{"))?;
+    let mut lets = Vec::new();
+    while parser.eat(TokenKind::Word("let", false))? {
+        let binding = parser.binding()?;
+        parser.symbol("=")?;
+        let expr = parser.expr(1, 0, 1)?;
+        parser.symbol(";")?;
+        lets.push((binding, expr));
+    }
+    parser.word("return")?;
+    let result_expr = parser.expr(1, 0, 1)?;
+    parser.symbol(";")?;
+    if braced {
+        parser.symbol("}")?;
+    }
+    if parser.current.kind != TokenKind::End {
+        return Err(parser.error("unexpected trailing tokens in function body"));
+    }
+    Ok((lets, result_expr))
+}
+
+pub(super) fn parse_pred_only(source: &str, allow_result: bool) -> Result<PredExpr, Diagnostic> {
+    let mut lexer = Lexer { source, offset: 0 };
+    let current = lexer.next()?;
+    let mut parser = Parser {
+        lexer,
+        current,
+        budget: crate::MAX_JSON_BYTES,
+    };
+    let pred = parser.pred(1, 0, 1, allow_result)?;
+    if parser.current.kind != TokenKind::End {
+        return Err(parser.error("unexpected trailing tokens in predicate"));
+    }
+    Ok(pred)
+}
+
 impl<'a> Parser<'a> {
     // Charge a conservative lower bound on the bytes each retained node
     // requires in canonical JSON. A legitimate M1 snapshot fits this budget.

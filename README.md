@@ -108,7 +108,7 @@ printf '{"api_version":1,"op":"list_symbols","snapshot":"%s","filter":{"kind":"f
   | ./target/debug/verent api "$m5_dir/w7.json" -
 ```
 
-Use `describe`, `dependencies`, `get_context`, `impact` and `apply` in the same `api_version: 1` envelope, or run `verent apply SNAPSHOT.json OPERATIONS.json` to emit a validated candidate snapshot. See the [M5 interface specification](docs/SPECIFICATION.md#13-semantic-agent-interface-m5).
+Use `describe`, `dependencies`, `get_context`, `impact` and `apply` in the same `api_version: 1` envelope (pass `"format":"compact"` on `describe`/`get_context` for concise `.vrn` views, or run `verent schema` to discover all operations and syntax), or run `verent apply SNAPSHOT.json OPERATIONS.json` to emit a validated candidate snapshot (including `replace_body_vrn` and `replace_contracts_vrn`). See the [M5 interface specification](docs/SPECIFICATION.md#13-semantic-agent-interface-m5) and [D031](docs/DECISIONS.md#d031--m71-semantic-api-ergonomics-and-compact-vrn-edit-surface).
 
 ## 7. Run the complete M0–M6 vertical slice
 

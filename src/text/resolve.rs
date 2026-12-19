@@ -3,8 +3,8 @@ use super::{
     parser,
 };
 use crate::{
-    Binding, Diagnostic, Expr, Function, Module, Op, Pred, Primitive, Program, Stmt, TypeDef,
-    TypeRef,
+    Binding, Diagnostic, Expr, Function, Module, Op, Pred, Primitive, Program, Snapshot, Stmt,
+    TypeDef, TypeRef,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -239,6 +239,164 @@ pub(super) fn resolve(
         .max()
         .unwrap_or(1);
     Ok(program)
+}
+
+fn snapshot_type_primitive(program: &Program, ty: &TypeRef) -> Primitive {
+    match ty {
+        TypeRef::Primitive(p) => *p,
+        TypeRef::Named(id) => {
+            let idx = program
+                .types
+                .binary_search_by(|t| t.id.as_str().cmp(id))
+                .expect("validated type");
+            program.types[idx].repr
+        }
+    }
+}
+
+impl Context {
+    fn from_snapshot(snapshot: &Snapshot) -> Self {
+        let program = snapshot.program();
+        let modules = program
+            .modules
+            .iter()
+            .map(|m| (m.name.clone(), m.id.clone()))
+            .collect();
+        let imports = program
+            .modules
+            .iter()
+            .map(|m| (m.id.clone(), m.imports.iter().cloned().collect()))
+            .collect();
+        let mut members = BTreeMap::new();
+        for t in &program.types {
+            members.insert(
+                (t.module.clone(), t.name.clone()),
+                Member::Type(t.id.clone(), t.repr),
+            );
+        }
+        let mut signatures = BTreeMap::new();
+        for f in &program.functions {
+            members.insert(
+                (f.module.clone(), f.name.clone()),
+                Member::Function(f.id.clone()),
+            );
+            let params = f
+                .params
+                .iter()
+                .map(|p| snapshot_type_primitive(program, &p.ty))
+                .collect();
+            let result = snapshot_type_primitive(program, &f.result);
+            signatures.insert(f.id.clone(), Signature { params, result });
+        }
+        Self {
+            modules,
+            imports,
+            members,
+            signatures,
+        }
+    }
+}
+
+pub(super) fn resolve_body(
+    snapshot: &Snapshot,
+    function: &Function,
+    raw_lets: Vec<(parser::Binding, parser::Expr)>,
+    raw_result: parser::Expr,
+) -> Result<Vec<Stmt>, Diagnostic> {
+    let context = Context::from_snapshot(snapshot);
+    let signature = &context.signatures[&function.id];
+    let mut locals: Locals = function
+        .params
+        .iter()
+        .zip(&signature.params)
+        .map(|(binding, ty)| (binding.name.clone(), (binding.id.clone(), *ty)))
+        .collect();
+
+    let program = snapshot.program();
+    let mut used_ids = BTreeSet::new();
+    for m in &program.modules {
+        used_ids.insert(m.id.clone());
+    }
+    for t in &program.types {
+        used_ids.insert(t.id.clone());
+    }
+    for f in &program.functions {
+        used_ids.insert(f.id.clone());
+        for p in &f.params {
+            used_ids.insert(p.id.clone());
+        }
+        if f.id != function.id {
+            for stmt in &f.body {
+                if let Stmt::Let { binding, .. } = stmt {
+                    used_ids.insert(binding.id.clone());
+                }
+            }
+        }
+    }
+
+    let mut stmts = Vec::with_capacity(raw_lets.len() + 1);
+    let mut let_counter = 0usize;
+    for (raw_binding, raw_value) in raw_lets {
+        if locals.contains_key(&raw_binding.name) {
+            return Err(Diagnostic::new(
+                "duplicate_name",
+                "/source",
+                format!("duplicate name {} in namespace", raw_binding.name),
+                Some(&function.id),
+            ));
+        }
+        let (ty_ref, ty_prim) = context.ty(&function.module, &raw_binding.ty)?;
+        let value = context
+            .expression(&function.module, &locals, raw_value)?
+            .finish(Some(ty_prim))?;
+        let id = loop {
+            let_counter += 1;
+            let candidate = format!("{}_let_{let_counter}", function.id);
+            if used_ids.insert(candidate.clone()) {
+                break candidate;
+            }
+        };
+        let binding = Binding {
+            id: id.clone(),
+            name: raw_binding.name.clone(),
+            ty: ty_ref,
+        };
+        locals.insert(raw_binding.name, (id, ty_prim));
+        stmts.push(Stmt::Let { binding, value });
+    }
+    let ret = context
+        .expression(&function.module, &locals, raw_result)?
+        .finish(Some(signature.result))?;
+    stmts.push(Stmt::Return(ret));
+    Ok(stmts)
+}
+
+pub(super) fn resolve_contracts(
+    snapshot: &Snapshot,
+    function: &Function,
+    raw_requires: Vec<parser::PredExpr>,
+    raw_ensures: Vec<parser::PredExpr>,
+) -> Result<(Vec<Pred>, Vec<Pred>), Diagnostic> {
+    let context = Context::from_snapshot(snapshot);
+    let signature = &context.signatures[&function.id];
+    let param_map: Locals = function
+        .params
+        .iter()
+        .zip(&signature.params)
+        .map(|(binding, ty)| (binding.name.clone(), (binding.id.clone(), *ty)))
+        .collect();
+    let mut requires = Vec::with_capacity(raw_requires.len());
+    for pred in raw_requires {
+        requires.push(resolve_pred(&param_map, None, pred)?.finish(Some(Primitive::Bool))?);
+    }
+    let mut ensures = Vec::with_capacity(raw_ensures.len());
+    for pred in raw_ensures {
+        ensures.push(
+            resolve_pred(&param_map, Some(signature.result), pred)?
+                .finish(Some(Primitive::Bool))?,
+        );
+    }
+    Ok((requires, ensures))
 }
 
 type Locals = BTreeMap<String, (String, Primitive)>;

@@ -639,6 +639,7 @@ fn analyze_governance(
     for op in ops {
         match op {
             EditOp::ReplaceContracts { entity, .. }
+            | EditOp::ReplaceContractsVrn { entity, .. }
             | EditOp::UpdateSignature { entity, .. }
             | EditOp::UpdateBounds { entity, .. }
             | EditOp::RemoveEntity { entity, .. } => {
@@ -653,7 +654,7 @@ fn analyze_governance(
                     protected_changes.insert(entity.clone());
                 }
             }
-            EditOp::ReplaceBody { entity, .. } => {
+            EditOp::ReplaceBody { entity, .. } | EditOp::ReplaceBodyVrn { entity, .. } => {
                 if protected.contains(entity.as_str()) {
                     protected_changes.insert(entity.clone());
                 }

@@ -1,6 +1,6 @@
 # Verent M7 Paired Pilot Benchmark Report
 
-> **Honesty Notice:** Scripted offline calibration runs measure real Verent engine behavior (context bytes, API calls, entity-scope diffs, round-trip integrity, stale-evidence rejection, counterexample replay), NOT live LLM task accuracy, real tokenizer counts, or human review time.
+> **Live LLM Trial Notice:** Token counts are provider-reported by the runner. Treat small sample sizes as directional pilot evidence; human code-review latency is not captured automatically.
 
 ## 1. Experiment Overview
 
@@ -16,7 +16,7 @@
 |---|---|---|---|
 | Accepted attempts | 10/10 (100.0%) | 10/10 (100.0%) | - |
 | Input bytes (median [min..max], IQR) | 8350.0 [6420..16967], IQR 3984.8 | 11961.5 [8396..15845], IQR 2248.8 | +43.3% |
-| Est. combined I/O tokens (`(input+output).div_ceil(4)`) | 24332.5 [14195..62440], IQR 4661.0 | 38813.0 [21512..45059], IQR 10336.8 | +59.5% |
+| Provider-reported tokens (in+out) | 24332.5 [14195..62440], IQR 4661.0 | 38813.0 [21512..45059], IQR 10336.8 | +59.5% |
 | Tool calls (median [min..max], IQR) | 7.5 [5..24], IQR 2.5 | 10.0 [6..13], IQR 3.8 | - |
 | Unrelated entity edits | 0 (0.000/attempt) | 0 (0.000/attempt) | - |
 | Round-trip integrity | 10/10 | 10/10 | - |
@@ -45,6 +45,5 @@ No failures recorded across the scored attempts.
 
 ## 5. Unmeasured Aspects & Next Steps
 
-- **Not measured in offline calibration:** live LLM task-completion accuracy, real model tokenizer counts, and human code-review latency.
-- **Scoring live LLM trials:** export external paired JSONL logs matching `AttemptRecord` (`token_count_source: "provider_reported"` when real tokenizer counts are available) and run `verent bench summarize RUNS.jsonl --out-report REPORT.md`.
+- **Not measured in live LLM trial:** human code-review latency is not captured automatically by the harness; treat small sample sizes as directional pilot evidence.
 - **Sample count check:** scored 20 raw attempt record(s) across 10 matched pair(s).

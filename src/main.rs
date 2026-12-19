@@ -11,8 +11,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use verent::{
     apply_edits, execute, export_source, format_markdown_report, handle_api_json, import_source,
-    parse_operations_json, read_jsonl, run_pilot_benchmark, summarize_attempts, write_jsonl,
-    Diagnostic, Fault, Snapshot, MAX_JSON_BYTES, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES,
+    parse_operations_json, read_jsonl, run_pilot_benchmark, schema_json, summarize_attempts,
+    write_jsonl, write_w7_scale_fixture, Diagnostic, Fault, Snapshot, MAX_JSON_BYTES,
+    MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES,
 };
 
 /// A command failure: setup diagnostics or evaluator faults, both reported
@@ -50,8 +51,10 @@ fn help() {
     println!("  verent check-evidence SNAPSHOT.json EVIDENCE_OR_REPORT.json");
     println!("  verent api SNAPSHOT.json REQUEST.json");
     println!("  verent apply SNAPSHOT.json OPERATIONS.json");
+    println!("  verent schema");
     println!("  verent bench run [--pairs N] [--out-jsonl PATH] [--out-report PATH]");
     println!("  verent bench summarize RUNS.jsonl [--out-report PATH]");
+    println!("  verent bench scale-fixture OUT_DIR");
     println!("  verent --version");
     println!("  verent --help");
 }
@@ -407,11 +410,18 @@ fn run(args: &[OsString]) -> Result<bool, Failure> {
         [command, snapshot, ops] if command == "apply" => {
             apply_cmd(Path::new(snapshot), Path::new(ops))?;
         }
+        [command] if command == "schema" => {
+            write_json_line(&schema_json())?;
+        }
         [command, sub, rest @ ..] if command == "bench" && sub == "run" => {
             bench_run_cmd(rest)?;
         }
         [command, sub, rest @ ..] if command == "bench" && sub == "summarize" => {
             bench_summarize_cmd(rest)?;
+        }
+        [command, sub, out_dir] if command == "bench" && sub == "scale-fixture" => {
+            let summary = write_w7_scale_fixture(Path::new(out_dir))?;
+            write_json_line(&summary)?;
         }
         _ => {
             return Err(Failure::Diagnostic(diagnostic(

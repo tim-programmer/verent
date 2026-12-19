@@ -297,11 +297,20 @@ pub fn summarize_attempts(attempts: &[AttemptRecord]) -> BenchmarkSummary {
 }
 
 pub fn format_markdown_report(summary: &BenchmarkSummary, attempts: &[AttemptRecord]) -> String {
+    let all_provider_reported = !attempts.is_empty()
+        && attempts
+            .iter()
+            .all(|a| a.token_count_source == "provider_reported");
+
     let mut out = String::new();
     out.push_str("# Verent M7 Paired Pilot Benchmark Report\n\n");
-    out.push_str("> **Honesty Notice:** ");
-    out.push_str(&summary.caveat);
-    out.push_str("\n\n");
+    if all_provider_reported {
+        out.push_str("> **Live LLM Trial Notice:** Token counts are provider-reported by the runner. Treat small sample sizes as directional pilot evidence; human code-review latency is not captured automatically.\n\n");
+    } else {
+        out.push_str("> **Honesty Notice:** ");
+        out.push_str(&summary.caveat);
+        out.push_str("\n\n");
+    }
 
     let model_ids: BTreeSet<&str> = attempts.iter().map(|a| a.model_id.as_str()).collect();
     let token_sources: BTreeSet<&str> = attempts
@@ -369,9 +378,15 @@ pub fn format_markdown_report(summary: &BenchmarkSummary, attempts: &[AttemptRec
         s.input_bytes.iqr,
         byte_delta
     );
+    let token_label = if all_provider_reported {
+        "Provider-reported tokens (in+out)"
+    } else {
+        "Est. combined I/O tokens (`(input+output).div_ceil(4)`)"
+    };
     let _ = writeln!(
         out,
-        "| Est. combined I/O tokens (`(input+output).div_ceil(4)`) | {:.1} [{:.0}..{:.0}], IQR {:.1} | {:.1} [{:.0}..{:.0}], IQR {:.1} | {} |",
+        "| {} | {:.1} [{:.0}..{:.0}], IQR {:.1} | {:.1} [{:.0}..{:.0}], IQR {:.1} | {} |",
+        token_label,
         t.est_tokens.median,
         t.est_tokens.min,
         t.est_tokens.max,
@@ -467,14 +482,21 @@ pub fn format_markdown_report(summary: &BenchmarkSummary, attempts: &[AttemptRec
     }
 
     let _ = writeln!(out, "## 5. Unmeasured Aspects & Next Steps\n");
-    let _ = writeln!(
-        out,
-        "- **Not measured in offline calibration:** live LLM task-completion accuracy, real model tokenizer counts, and human code-review latency."
-    );
-    let _ = writeln!(
-        out,
-        "- **Scoring live LLM trials:** export external paired JSONL logs matching `AttemptRecord` (`token_count_source: \"provider_reported\"` when real tokenizer counts are available) and run `verent bench summarize RUNS.jsonl --out-report REPORT.md`."
-    );
+    if all_provider_reported {
+        let _ = writeln!(
+            out,
+            "- **Not measured in live LLM trial:** human code-review latency is not captured automatically by the harness; treat small sample sizes as directional pilot evidence."
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "- **Not measured in offline calibration:** live LLM task-completion accuracy, real model tokenizer counts, and human code-review latency."
+        );
+        let _ = writeln!(
+            out,
+            "- **Scoring live LLM trials:** export external paired JSONL logs matching `AttemptRecord` (`token_count_source: \"provider_reported\"` when real tokenizer counts are available) and run `verent bench summarize RUNS.jsonl --out-report REPORT.md`."
+        );
+    }
     let _ = writeln!(
         out,
         "- **Sample count check:** scored {} raw attempt record(s) across {} matched pair(s).",
@@ -482,6 +504,77 @@ pub fn format_markdown_report(summary: &BenchmarkSummary, attempts: &[AttemptRec
         summary.pairs_detected
     );
     out
+}
+
+pub fn write_w7_scale_fixture(out_dir: &Path) -> Result<serde_json::Value, Diagnostic> {
+    let base = import_source(W7_VRN, Some(W7_MANIFEST))?;
+    let snap = append_helper_modules(&base, 22, 12)?;
+    let (vrn, manifest) = export_source(&snap)?;
+    let snap_bytes = snap.canonical_json();
+
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| Diagnostic::new("io", &out_dir.display().to_string(), e.to_string(), None))?;
+    let snap_path = out_dir.join("snapshot.json");
+    let vrn_path = out_dir.join("program.vrn");
+    let man_path = out_dir.join("program.manifest.json");
+    std::fs::write(&snap_path, &snap_bytes).map_err(|e| {
+        Diagnostic::new("io", &snap_path.display().to_string(), e.to_string(), None)
+    })?;
+    std::fs::write(&vrn_path, vrn.as_bytes())
+        .map_err(|e| Diagnostic::new("io", &vrn_path.display().to_string(), e.to_string(), None))?;
+    std::fs::write(&man_path, &manifest)
+        .map_err(|e| Diagnostic::new("io", &man_path.display().to_string(), e.to_string(), None))?;
+
+    Ok(serde_json::json!({
+        "modules": snap.program().modules.len(),
+        "functions": snap.program().functions.len(),
+        "vrn_bytes": vrn.len(),
+        "manifest_bytes": manifest.len(),
+        "snapshot_bytes": snap_bytes.len(),
+        "hash": snap.hash(),
+    }))
+}
+
+fn append_helper_modules(
+    base: &Snapshot,
+    num_modules: usize,
+    fns_per_module: usize,
+) -> Result<Snapshot, Diagnostic> {
+    let mut ops = Vec::with_capacity(num_modules * (fns_per_module + 1));
+    for m in 0..num_modules {
+        let mod_id = format!("mod_helper_{m:02}");
+        ops.push(EditOp::CreateModule {
+            id: mod_id.clone(),
+            name: format!("helper_{m:02}"),
+            imports: vec![],
+        });
+        for f in 0..fns_per_module {
+            let fn_id = format!("fn_helper_{m:02}_{f:02}");
+            let arg_id = format!("arg_helper_{m:02}_{f:02}");
+            ops.push(EditOp::CreateFunction {
+                id: fn_id,
+                module: mod_id.clone(),
+                name: format!("util_{m:02}_{f:02}"),
+                params: vec![Binding {
+                    id: arg_id.clone(),
+                    name: "v".into(),
+                    ty: TypeRef::Primitive(Primitive::U16),
+                }],
+                result: TypeRef::Primitive(Primitive::U16),
+                body: vec![Stmt::Return(Expr::Binary {
+                    op: Op::Div,
+                    left: Box::new(Expr::Read(arg_id)),
+                    right: Box::new(Expr::Int {
+                        ty: Primitive::U16,
+                        value: format!("{}", f + 2),
+                    }),
+                })],
+                requires: vec![],
+                ensures: vec![],
+            });
+        }
+    }
+    apply_edits(base, &ops)
 }
 
 pub fn write_jsonl(path: &Path, attempts: &[AttemptRecord]) -> Result<(), Diagnostic> {
@@ -822,43 +915,8 @@ fn build_base_snapshot(variant_id: &str) -> Result<Snapshot, Diagnostic> {
             import_source(W7_VRN, Some(W7_MANIFEST))
         }
         "w7_large_context_rename" => {
-            let mut snap = import_source(W7_VRN, Some(W7_MANIFEST))?;
-            let mut ops = Vec::new();
-            for m in 0..4 {
-                let mod_id = format!("mod_helper_{m}");
-                ops.push(EditOp::CreateModule {
-                    id: mod_id.clone(),
-                    name: format!("helper_{m}"),
-                    imports: vec![],
-                });
-                for f in 0..4 {
-                    let fn_id = format!("fn_helper_{m}_{f}");
-                    let arg_id = format!("arg_helper_{m}_{f}");
-                    ops.push(EditOp::CreateFunction {
-                        id: fn_id,
-                        module: mod_id.clone(),
-                        name: format!("util_{m}_{f}"),
-                        params: vec![Binding {
-                            id: arg_id.clone(),
-                            name: "v".into(),
-                            ty: TypeRef::Primitive(Primitive::U16),
-                        }],
-                        result: TypeRef::Primitive(Primitive::U16),
-                        body: vec![Stmt::Return(Expr::Binary {
-                            op: Op::Div,
-                            left: Box::new(Expr::Read(arg_id)),
-                            right: Box::new(Expr::Int {
-                                ty: Primitive::U16,
-                                value: format!("{}", f + 2),
-                            }),
-                        })],
-                        requires: vec![],
-                        ensures: vec![],
-                    });
-                }
-            }
-            snap = apply_edits(&snap, &ops)?;
-            Ok(snap)
+            let snap = import_source(W7_VRN, Some(W7_MANIFEST))?;
+            append_helper_modules(&snap, 4, 4)
         }
         other => Err(Diagnostic::new(
             "unknown_reference",
@@ -1425,6 +1483,31 @@ mod tests {
         std::fs::write(&bad_path, "{not valid json}\n").unwrap();
         assert_eq!(read_jsonl(&bad_path).unwrap_err().code, "decode");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_reported_banner_and_scale_fixture() {
+        let mut live_rec = sample_record("v1", Arm::Text, 0, 100, None);
+        live_rec.model_id = "gemini-test".into();
+        live_rec.token_count_source = "provider_reported".into();
+        let mut live_sem = sample_record("v1", Arm::Semantic, 0, 80, None);
+        live_sem.model_id = "gemini-test".into();
+        live_sem.token_count_source = "provider_reported".into();
+        let live_attempts = vec![live_rec, live_sem];
+        let summary = summarize_attempts(&live_attempts);
+        let md = format_markdown_report(&summary, &live_attempts);
+        assert!(md.contains("Live LLM Trial Notice:"));
+        assert!(md.contains("Provider-reported tokens (in+out)"));
+        assert!(!md.contains("Est. combined I/O tokens"));
+
+        let dir = std::env::temp_dir().join(format!("verent_scale_test_{}", std::process::id()));
+        let info = write_w7_scale_fixture(&dir).unwrap();
+        assert_eq!(info["modules"], 25);
+        assert_eq!(info["functions"], 267);
+        assert!(dir.join("snapshot.json").is_file());
+        assert!(dir.join("program.vrn").is_file());
+        assert!(dir.join("program.manifest.json").is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
